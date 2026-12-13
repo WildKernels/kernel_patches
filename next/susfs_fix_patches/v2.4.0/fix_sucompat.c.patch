@@ -1,5 +1,4 @@
 diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
-index 3dc6dc8c..4f1f8095 100644
 --- a/kernel/feature/sucompat.c
 +++ b/kernel/feature/sucompat.c
 @@ -24,28 +24,42 @@
@@ -50,7 +49,7 @@ index 3dc6dc8c..4f1f8095 100644
  	pr_info("su_compat: set to %d\n", enable);
  	return 0;
  }
-@@ -57,211 +71,187 @@ static const struct ksu_feature_handler su_compat_handler = {
+@@ -57,211 +71,187 @@
  	.set_handler = su_compat_feature_set,
  };
  
@@ -58,22 +57,38 @@ index 3dc6dc8c..4f1f8095 100644
 +static char __user *sh_user_path(void)
  {
 -	static const char ksud_path[] = KSUD_PATH;
+-
+-	return userspace_stack_buffer(ksud_path, sizeof(ksud_path));
+-}
 +    static const char sh_path[] = "/system/bin/sh";
  
--	return userspace_stack_buffer(ksud_path, sizeof(ksud_path));
+-static char __user *empty_user_path(void)
+-{
+-	return userspace_stack_buffer("", sizeof(""));
 +    return userspace_stack_buffer(sh_path, sizeof(sh_path));
  }
  
--static char __user *empty_user_path(void)
+-static const char su_path[] = SU_PATH;
+-
+-static bool is_ksud_exists()
 +static char __user *ksud_user_path(void)
  {
--	return userspace_stack_buffer("", sizeof(""));
+-	struct path path;
 +    static const char ksud_path[] = KSUD_PATH;
-+
+ 
+-	if (kern_path(KSUD_PATH, 0, &path) < 0) {
+-		return false;
+-	}
+-	path_put(&path);
+-	return true;
 +    return userspace_stack_buffer(ksud_path, sizeof(ksud_path));
  }
  
--static const char su_path[] = SU_PATH;
+-long ksu_handle_faccessat_sucompat(int orig_nr, struct pt_regs *regs)
+-{
+-	const char __user **filename_user, *orig_filename;
+-	long ret;
+-	const struct cred *old_cred;
 +/*
 + * return 0 -> No further checks should be required afterwards
 + * return non-zero -> Further checks should be continued afterwards
@@ -81,40 +96,23 @@ index 3dc6dc8c..4f1f8095 100644
 +int ksu_handle_execveat_init(struct filename *filename, struct user_arg_ptr *argv_user, struct user_arg_ptr *envp_user) {
 +    int ret;
  
--static bool is_ksud_exists()
--{
--	struct path path;
-+    if (current->pid == 1)
-+        return -EINVAL;
- 
--	if (kern_path(KSUD_PATH, 0, &path) < 0) {
--		return false;
--	}
--	path_put(&path);
--	return true;
--}
-+    if (!is_init(get_current_cred()))
-+        return -EINVAL;
- 
--long ksu_handle_faccessat_sucompat(int orig_nr, struct pt_regs *regs)
--{
--	const char __user **filename_user, *orig_filename;
--	long ret;
--	const struct cred *old_cred;
--
 -	if (!ksu_is_allow_uid_for_current(current_uid().val)) {
 -		goto do_orig_facessat;
 -	}
-+    if (unlikely(!strcmp(filename->name, KSUD_PATH))) {
-+        const char __user *argv_user_ptr = get_user_arg_ptr(*argv_user, 0);
-+        struct ksu_sulog_pending_event *pending_sucompat = NULL;
++    if (current->pid == 1)
++        return -EINVAL;
  
 -	filename_user = (const char __user **)&PT_REGS_PARM2(regs);
--
++    if (!is_init(current_cred()))
++        return -EINVAL;
+ 
 -	char path[sizeof(su_path) + 1];
 -	memset(path, 0, sizeof(path));
 -	strncpy_from_user_nofault(path, *filename_user, sizeof(path));
--
++    if (unlikely(!strcmp(filename->name, KSUD_PATH))) {
++        const char __user *argv_user_ptr = ksu_get_user_arg_ptr(*argv_user, 0);
++        struct ksu_sulog_pending_event *pending_sucompat = NULL;
+ 
 -	if (unlikely(!memcmp(path, su_path, sizeof(su_path)))) {
 -		old_cred = override_creds(ksu_cred);
 -		if (is_ksud_exists()) {
@@ -134,26 +132,21 @@ index 3dc6dc8c..4f1f8095 100644
 -		} else {
 -			revert_creds(old_cred);
  		}
+-	}
+-
+-do_orig_facessat:
+-	return ksu_syscall_table[orig_nr](regs);
+-}
+-
+-long ksu_handle_stat_sucompat(int orig_nr, struct pt_regs *regs)
 +        if (!argv_user_ptr || IS_ERR(argv_user_ptr)) {
 +            pr_err("!argv_user_ptr || IS_ERR(argv_user_ptr)\n");
 +            return 0;
 +        }
 +        ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
 +        return 0;
- 	}
- 
--do_orig_facessat:
--	return ksu_syscall_table[orig_nr](regs);
--}
--
--long ksu_handle_stat_sucompat(int orig_nr, struct pt_regs *regs)
--{
--	const char __user **filename_user, *orig_filename;
--	long ret;
--	const struct cred *old_cred;
--
--	if (!ksu_is_allow_uid_for_current(current_uid().val)) {
--		goto do_orig_stat;
++	}
++
 +    if (likely(!strstr(filename->name, "/app_process") && !strstr(filename->name, "/adbd") && !strstr(filename->name, "/stub_zygote"))) {
 +        pr_info("susfs: mark no sucompat checks for pid: '%d', exec: '%s'\n", current->pid, filename->name);
 +        susfs_set_current_proc_no_su();
@@ -161,14 +154,52 @@ index 3dc6dc8c..4f1f8095 100644
 +        //   the sus mounts, tho other susfs features still rely on proc_umounted check, but
 +        //   it is fine to not spoof for init spawned processes.
 +        return 0;
- 	}
++	}
++
++#ifdef CONFIG_COMPAT
++    if (unlikely(envp_user->is_compat))
++        ret = ksu_adb_root_handle_execveat(filename->name, (void ***)&envp_user->ptr.compat);
++    else
++        ret = ksu_adb_root_handle_execveat(filename->name, (void ***)&envp_user->ptr.native);
++#else
++        ret = ksu_adb_root_handle_execveat(filename->name, (void ***)&envp_user->ptr.native);
++#endif
++
++    if (ret)
++        pr_err("adb root failed: %d\n", ret);
++
++    return ret;
++}
++
++// the call from execve_handler_pre won't provided correct value for __never_use_argument, use them after fix execve_handler_pre, keeping them for consistence for manually patched code
++int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
++                 void *argv_user, void *envp_user,
++                 int *flags)
+ {
+-	const char __user **filename_user, *orig_filename;
+-	long ret;
+-	const struct cred *old_cred;
++    struct filename *filename;
++	struct ksu_sulog_pending_event *pending_sucompat = NULL;
++    int ret;
+ 
+-	if (!ksu_is_allow_uid_for_current(current_uid().val)) {
+-		goto do_orig_stat;
+-	}
++    if (unlikely(!filename_ptr))
++        return -EINVAL;
  
 -	filename_user = (const char __user **)&PT_REGS_PARM2(regs);
--
++    filename = *filename_ptr;
++    if (IS_ERR(filename))
++        return -EINVAL;
+ 
 -	char path[sizeof(su_path) + 1];
 -	memset(path, 0, sizeof(path));
 -	strncpy_from_user_nofault(path, *filename_user, sizeof(path));
--
++    if (!ksu_handle_execveat_init(filename, (struct user_arg_ptr*)argv_user, (struct user_arg_ptr*)envp_user))
++        return -EINVAL;
+ 
 -	if (unlikely(!memcmp(path, su_path, sizeof(su_path)))) {
 -		old_cred = override_creds(ksu_cred);
 -		if (is_ksud_exists()) {
@@ -184,34 +215,21 @@ index 3dc6dc8c..4f1f8095 100644
 -			revert_creds(old_cred);
 -		}
 -	}
-+#ifdef CONFIG_COMPAT
-+    if (unlikely(envp_user->is_compat))
-+        ret = ksu_adb_root_handle_execveat(filename->name, (void ***)&envp_user->ptr.compat);
-+    else
-+        ret = ksu_adb_root_handle_execveat(filename->name, (void ***)&envp_user->ptr.native);
-+#else
-+        ret = ksu_adb_root_handle_execveat(filename->name, (void ***)&envp_user->ptr.native);
-+#endif
-+
-+    if (ret)
-+        pr_err("adb root failed: %d\n", ret);
++    if (likely(!__ksu_is_allow_uid_for_current(current_uid().val)))
++        return -EINVAL;
  
 -do_orig_stat:
 -	return ksu_syscall_table[orig_nr](regs);
-+    return ret;
- }
+-}
++    if (likely(memcmp(filename->name, su_path, sizeof(su_path))))
++        return -EINVAL;
  
 -static long ksu_handle_execve_sucompat_common(const char __user **filename_user,
 -					      const char __user *const __user *argv_user, unsigned long envp,
 -					      bool execveat, int orig_nr, struct pt_regs *regs)
-+// the call from execve_handler_pre won't provided correct value for __never_use_argument, use them after fix execve_handler_pre, keeping them for consistence for manually patched code
-+int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
-+                 void *argv_user, void *envp_user,
-+                 int *flags)
- {
+-{
 -	const char __user *fn;
-+    struct filename *filename;
- 	struct ksu_sulog_pending_event *pending_sucompat = NULL;
+-	struct ksu_sulog_pending_event *pending_sucompat = NULL;
 -	char path[sizeof(su_path) + 1];
 -	long ret, orig_regs[5];
 -	unsigned long addr;
@@ -237,24 +255,6 @@ index 3dc6dc8c..4f1f8095 100644
 -	if (ret < 0) {
 -		pr_warn("Access filename when execve failed: %ld", ret);
 -		goto do_orig_execve;
-+    int ret;
-+
-+    if (unlikely(!filename_ptr))
-+        return -EINVAL;
-+
-+    filename = *filename_ptr;
-+    if (IS_ERR(filename))
-+        return -EINVAL;
-+
-+    if (!ksu_handle_execveat_init(filename, (struct user_arg_ptr*)argv_user, (struct user_arg_ptr*)envp_user))
-+        return -EINVAL;
-+
-+    if (likely(!__ksu_is_allow_uid_for_current(current_uid().val)))
-+        return -EINVAL;
-+
-+    if (likely(memcmp(filename->name, su_path, sizeof(su_path))))
-+        return -EINVAL;
-+
 +    if (current_chrooted())
 +    {
 +        pr_err("ksu_handle_execveat_sucompat: su found but NOT allowed! Because current process is running in chrooted environment\n");
@@ -275,12 +275,7 @@ index 3dc6dc8c..4f1f8095 100644
 -		pr_err("alloc tmp fd err: %d\n", tmp_fd);
 -		goto do_orig_execve;
 -	}
-+    ret = escape_with_root_profile();
-+    if (ret) {
-+		pr_err("escape_with_root_profile() failed: %d\n", ret);
-+		return -EINVAL;
-+ 	}
- 
+-
 -	old_cred = override_creds(ksu_cred);
 -	ksud_file = filp_open(KSUD_PATH, O_PATH, 0);
 -	revert_creds(old_cred);
@@ -289,12 +284,7 @@ index 3dc6dc8c..4f1f8095 100644
 -		put_unused_fd(tmp_fd);
 -		goto do_orig_execve;
 -	}
-+    const char __user *argv_user_ptr = get_user_arg_ptr(*((struct user_arg_ptr*)argv_user), 0);
-+    if (!argv_user_ptr || IS_ERR(argv_user_ptr)) {
-+        pr_err("!argv_user_ptr || IS_ERR(argv_user_ptr)\n");
-+        return -EINVAL;
-+ 	}
- 
+-
 -	fd_install(tmp_fd, ksud_file);
 -
 -	pending_sucompat = ksu_sulog_capture_sucompat(*filename_user, argv_user, GFP_KERNEL);
@@ -315,9 +305,18 @@ index 3dc6dc8c..4f1f8095 100644
 -	if (ret) {
 -		pr_err("escape_with_root_profile failed: %ld\n", ret);
 -	}
- 	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
-+	return 0;
-+}
+-	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
++    ret = escape_with_root_profile();
++    if (ret) {
++		pr_err("escape_with_root_profile() failed: %d\n", ret);
++		return -EINVAL;
++ 	}
++
++    const char __user *argv_user_ptr = ksu_get_user_arg_ptr(*((struct user_arg_ptr*)argv_user), 0);
++    if (!argv_user_ptr || IS_ERR(argv_user_ptr)) {
++        pr_err("!argv_user_ptr || IS_ERR(argv_user_ptr)\n");
++        return -EINVAL;
++ 	}
  
 -	ret = ksu_syscall_table[__NR_execveat](regs);
 -	if (ret < 0) {
@@ -336,7 +335,10 @@ index 3dc6dc8c..4f1f8095 100644
 -		}
 -	}
 -	return ret;
--
++	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
++	return 0;
++}
+ 
 -do_orig_execve:
 -	return ksu_syscall_table[orig_nr](regs);
 +int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,
