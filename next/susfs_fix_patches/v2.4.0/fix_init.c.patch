@@ -1,5 +1,4 @@
 diff --git a/kernel/core/init.c b/kernel/core/init.c
-index 3588c0e0..2cccb762 100644
 --- a/kernel/core/init.c
 +++ b/kernel/core/init.c
 @@ -5,6 +5,7 @@
@@ -35,7 +34,7 @@ index 3588c0e0..2cccb762 100644
  
  // workaround for A12-5.10 kernel
  // Some third-party kernel (e.g. linegaeOS) uses wrong toolchain, which supports
-@@ -84,11 +78,6 @@ module_param(allow_shell, bool, 0);
+@@ -84,11 +78,6 @@
  bool ksu_no_custom_rc = false;
  module_param_named(norc, ksu_no_custom_rc, bool, 0);
  
@@ -47,7 +46,7 @@ index 3588c0e0..2cccb762 100644
  int __init kernelsu_init(void)
  {
  	int ret;
-@@ -98,27 +87,6 @@ int __init kernelsu_init(void)
+@@ -98,27 +87,6 @@
  #else
  	pr_info("welcome to KernelSU version " __stringify(KERNEL_SU_VERSION) "\n");
  #endif
@@ -75,7 +74,7 @@ index 3588c0e0..2cccb762 100644
  
  #ifdef CONFIG_KSU_DEBUG
  	pr_alert("*************************************************************");
-@@ -149,85 +117,48 @@ int __init kernelsu_init(void)
+@@ -149,86 +117,48 @@
  		return ret;
  	}
  
@@ -115,6 +114,7 @@ index 3588c0e0..2cccb762 100644
 -		ksu_load_allow_list();
 +    ksu_sulog_init();
  
+-		ksu_stop_ksud_execve_hook();
 -		ksu_syscall_hook_manager_init();
 +    ksu_adb_root_init();
  
@@ -178,7 +178,7 @@ index 3588c0e0..2cccb762 100644
  
  	// Wait for any in-flight RCU readers (e.g. handler traversing allow_list)
  	synchronize_rcu();
-@@ -241,7 +172,7 @@ void __exit kernelsu_exit(void)
+@@ -242,7 +172,7 @@
  
  	ksu_shell_su_adb_only_exit();
  	ksu_selinux_hide_exit();
