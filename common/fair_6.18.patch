@@ -1,0 +1,214 @@
+sched/fair: Sultan placement and PELT optimizations (android17-6.18)
+
+Port of Sultan Alsawaf's sched/fair and PELT series from
+kerneltoast/android_kernel_google_tensynos to the
+android17-6.18 base:
+- 60d154f remove throughput optimization that keeps tasks
+  on big CPUs
+- bf7443e iterate in ascending CPU order when doing idle
+  load balance
+- 5dca47b don't needlessly migrate a lone task to a higher
+  capacity CPU
+- 9fdc36b set migration cost to zero (DSU cache sharing)
+- 95cae7f reduce PELT half-life from 32 ms to 16 ms
+
+Adaptations made during the port (not in Sultan's originals):
+- bf7443e is already upstream on older 5.10 bases (plain
+  ascending iteration); applied only where the wrap form
+  is present
+- 5dca47b adapted to voluntary_active_balance() on 5.10
+  and to h_nr_runnable naming on 6.12+
+- 95cae7f on 5.10: add a period-16 PELT table as the new
+  default (8/32 remain selectable at runtime)
+
+GPL-2.0.
+
+Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
+Signed-off-by: fatalcoder524 <11532648+fatalcoder524@users.noreply.github.com>
+
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 4b94384..50faf46 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -107,7 +107,7 @@ static unsigned int normalized_sysctl_sched_base_slice	= 700000ULL;
+  */
+ unsigned int sysctl_sched_child_runs_first __read_mostly;
+ 
+-__read_mostly unsigned int sysctl_sched_migration_cost	= 500000UL;
++__read_mostly unsigned int sysctl_sched_migration_cost	= 0UL;
+ 
+ static int __init setup_sched_thermal_decay_shift(char *str)
+ {
+@@ -597,7 +597,6 @@ extern void __BUILD_BUG_vruntime_op(void);
+ 	__res;						\
+ })
+ 
+-
+ static inline __maybe_unused u64 max_vruntime(u64 max_vruntime, u64 vruntime)
+ {
+ 	if (vruntime_cmp(vruntime, ">", max_vruntime))
+@@ -3500,7 +3499,6 @@ static void task_numa_work(struct callback_head *work)
+ 	if (!pages)
+ 		return;
+ 
+-
+ 	if (!mmap_read_trylock(mm))
+ 		return;
+ 
+@@ -4519,7 +4517,6 @@ update_tg_cfs_util(struct cfs_rq *cfs_rq, struct sched_entity *se, struct cfs_rq
+ 	 */
+ 	divider = get_pelt_divider(&cfs_rq->avg);
+ 
+-
+ 	/* Set new sched_entity's utilization */
+ 	se->avg.util_avg = gcfs_rq->avg.util_avg;
+ 	new_sum = se->avg.util_avg * divider;
+@@ -5180,7 +5177,6 @@ static inline void util_est_update(struct cfs_rq *cfs_rq,
+ 	if ((dequeued + UTIL_EST_MARGIN) < task_runnable(p))
+ 		goto done;
+ 
+-
+ 	/*
+ 	 * Update Task's estimated utilization
+ 	 *
+@@ -5862,7 +5858,6 @@ entity_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr, int queued)
+ 	trace_android_rvh_entity_tick(cfs_rq, curr);
+ }
+ 
+-
+ /**************************************************
+  * CFS bandwidth control machinery
+  */
+@@ -6274,7 +6269,6 @@ static bool throttle_cfs_rq(struct cfs_rq *cfs_rq)
+ 	u64 lock_ns=0, release_ns=0;
+ #endif
+ 
+-
+ 	raw_spin_lock(&cfs_b->lock);
+ #if IS_ENABLED(CONFIG_MTK_ORIGIN_CHANGE)
+ 	lock_ns = ktime_get_ns();
+@@ -11013,17 +11007,6 @@ has_spare:
+ 		break;
+ 	}
+ 
+-	/*
+-	 * Candidate sg has no more than one task per CPU and has higher
+-	 * per-CPU capacity. Migrating tasks to less capable CPUs may harm
+-	 * throughput. Maximize throughput, power/energy consequences are not
+-	 * considered.
+-	 */
+-	if ((env->sd->flags & SD_ASYM_CPUCAPACITY) &&
+-	    (sgs->group_type <= group_fully_busy) &&
+-	    (capacity_greater(sg->sgc->min_capacity, capacity_of(env->dst_cpu))))
+-		return false;
+-
+ 	return true;
+ }
+ 
+@@ -11057,7 +11040,6 @@ static inline enum fbq_type fbq_classify_rq(struct rq *rq)
+ }
+ #endif /* !CONFIG_NUMA_BALANCING */
+ 
+-
+ struct sg_lb_stats;
+ 
+ /*
+@@ -11266,7 +11248,6 @@ sched_balance_find_dst_group(struct sched_domain *sd, struct task_struct *p, int
+ 
+ 	} while (group = group->next, group != sd->groups);
+ 
+-
+ 	/* There is no idlest group to push tasks to */
+ 	if (!idlest)
+ 		return NULL;
+@@ -11511,7 +11492,6 @@ static inline void update_sd_lb_stats(struct lb_env *env, struct sd_lb_stats *sd
+ 	if (sds->busiest)
+ 		sds->prefer_sibling = !!(sds->busiest->flags & SD_PREFER_SIBLING);
+ 
+-
+ 	if (env->sd->flags & SD_NUMA)
+ 		env->fbq_type = fbq_classify_group(&sds->busiest_stat);
+ 
+@@ -12071,19 +12051,6 @@ static int need_active_balance(struct lb_env *env)
+ 	if (imbalanced_active_balance(env))
+ 		return 1;
+ 
+-	/*
+-	 * The dst_cpu is idle and the src_cpu CPU has only 1 CFS task.
+-	 * It's worth migrating the task if the src_cpu's capacity is reduced
+-	 * because of other sched_class or IRQs if more capacity stays
+-	 * available on dst_cpu.
+-	 */
+-	if (env->idle &&
+-	    (env->src_rq->cfs.h_nr_runnable == 1)) {
+-		if ((check_cpu_capacity(env->src_rq, sd)) &&
+-		    (capacity_of(env->src_cpu)*sd->imbalance_pct < capacity_of(env->dst_cpu)*100))
+-			return 1;
+-	}
+-
+ 	if (env->migration_type == migrate_misfit)
+ 		return 1;
+ 
+@@ -12873,18 +12840,6 @@ static void nohz_balancer_kick(struct rq *rq)
+ 
+ 	rcu_read_lock();
+ 
+-	sd = rcu_dereference(rq->sd);
+-	if (sd) {
+-		/*
+-		 * If there's a runnable CFS task and the current CPU has reduced
+-		 * capacity, kick the ILB to see if there's a better CPU to run on:
+-		 */
+-		if (rq->cfs.h_nr_runnable >= 1 && check_cpu_capacity(rq, sd)) {
+-			flags = NOHZ_STATS_KICK | NOHZ_BALANCE_KICK;
+-			goto unlock;
+-		}
+-	}
+-
+ 	sd = rcu_dereference(per_cpu(sd_asym_packing, cpu));
+ 	if (sd) {
+ 		/*
+@@ -13111,11 +13066,7 @@ static void _nohz_idle_balance(struct rq *this_rq, unsigned int flags)
+ 	 */
+ 	smp_mb();
+ 
+-	/*
+-	 * Start with the next CPU after this_cpu so we will end with this_cpu and let a
+-	 * chance for other idle cpu to pull load.
+-	 */
+-	for_each_cpu_wrap(balance_cpu,  nohz.idle_cpus_mask, this_cpu+1) {
++	for_each_cpu(balance_cpu, nohz.idle_cpus_mask) {
+ 		if (!idle_cpu(balance_cpu))
+ 			continue;
+ 
+@@ -14266,7 +14217,6 @@ next_cpu:
+ 
+ #endif /* CONFIG_FAIR_GROUP_SCHED */
+ 
+-
+ static unsigned int get_rr_interval_fair(struct rq *rq, struct task_struct *task)
+ {
+ 	struct sched_entity *se = &task->se;
+diff --git a/kernel/sched/sched-pelt.h b/kernel/sched/sched-pelt.h
+index 6803cfe..1f565b3 100644
+--- a/kernel/sched/sched-pelt.h
++++ b/kernel/sched/sched-pelt.h
+@@ -3,13 +3,10 @@
+ #include <linux/types.h>
+ 
+ static const u32 runnable_avg_yN_inv[] __maybe_unused = {
+-	0xffffffff, 0xfa83b2da, 0xf5257d14, 0xefe4b99a, 0xeac0c6e6, 0xe5b906e6,
+-	0xe0ccdeeb, 0xdbfbb796, 0xd744fcc9, 0xd2a81d91, 0xce248c14, 0xc9b9bd85,
+-	0xc5672a10, 0xc12c4cc9, 0xbd08a39e, 0xb8fbaf46, 0xb504f333, 0xb123f581,
+-	0xad583ee9, 0xa9a15ab4, 0xa5fed6a9, 0xa2704302, 0x9ef5325f, 0x9b8d39b9,
+-	0x9837f050, 0x94f4efa8, 0x91c3d373, 0x8ea4398a, 0x8b95c1e3, 0x88980e80,
+-	0x85aac367, 0x82cd8698,
++	0xffffffff, 0xf5257d14, 0xeac0c6e6, 0xe0ccdeeb, 0xd744fcc9, 0xce248c14,
++	0xc5672a10, 0xbd08a39e, 0xb504f333, 0xad583ee9, 0xa5fed6a9, 0x9ef5325f,
++	0x9837f050, 0x91c3d373, 0x8b95c1e3, 0x85aac367,
+ };
+ 
+-#define LOAD_AVG_PERIOD 32
+-#define LOAD_AVG_MAX 47742
++#define LOAD_AVG_PERIOD 16
++#define LOAD_AVG_MAX 24130
