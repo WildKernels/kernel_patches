@@ -1852,7 +1852,7 @@ diff --git a/block/elevator.c b/block/elevator.c
 index 293c5c813..0d9c6dedf 100644
 --- a/block/elevator.c
 +++ b/block/elevator.c
-@@ -621,14 +621,19 @@ static inline bool elv_support_iosched(struct request_queue *q)
+@@ -621,11 +621,15 @@ static inline bool elv_support_iosched(struct request_queue *q)
   */
  static struct elevator_type *elevator_get_default(struct request_queue *q)
  {
