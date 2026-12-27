@@ -1,0 +1,43 @@
+cpufreq: redirect non-schedutil governor requests to schedutil (android14-6.1)
+
+Wild addition (no upstream equivalent): in store_scaling_governor(),
+redirect any governor request other than schedutil/performance/
+powersave to schedutil. This keeps the Sultan-tuned schedutil
+governor active on devices whose vendor code selects the OPLUS
+"uag"/"walt" governor at boot, while leaving performance/powersave
+switching (PowerHAL power modes) intact.
+
+Notes:
+- allowlist form: covers any current or future vendor governor
+  name, not just "uag"
+- only the sysfs governor-store path is intercepted; internal
+  cpufreq_set_policy callers are unaffected
+- sched_ext (scx) schedulers are a separate layer and are not
+  affected by this patch
+
+GPL-2.0.
+
+Signed-off-by: fatalcoder524 <11532648+fatalcoder524@users.noreply.github.com>
+
+diff --git a/drivers/cpufreq/cpufreq.c b/drivers/cpufreq/cpufreq.c
+index a844bd3..693f19b 100644
+--- a/drivers/cpufreq/cpufreq.c
++++ b/drivers/cpufreq/cpufreq.c
+@@ -805,6 +805,17 @@ ssize_t store_scaling_governor(struct cpufreq_policy *policy,
+ 	} else {
+ 		struct cpufreq_governor *new_gov;
+ 
++		/*
++		 * Wild: schedutil is the intended governor. Redirect any other
++		 * governor request (e.g. OPLUS "uag"/"walt" chosen by vendor
++		 * code at boot) to schedutil, while still allowing
++		 * performance/powersave switches (PowerHAL power modes).
++		 */
++		if (strcmp(str_governor, "schedutil") &&
++		    strcmp(str_governor, "performance") &&
++		    strcmp(str_governor, "powersave"))
++			strcpy(str_governor, "schedutil");
++
+ 		new_gov = cpufreq_parse_governor(str_governor);
+ 		if (!new_gov)
+ 			return -EINVAL;
