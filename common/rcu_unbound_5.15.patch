@@ -1,0 +1,32 @@
+rcu: Make the grace period workers unbound again (android13-5.15)
+
+Port of Sultan Alsawaf's misc optimization series from
+kerneltoast/android_kernel_google_tensynos to the
+android13-5.15 base:
+- 450861b make rcu_gp/rcu_par_gp workqueues unbound again
+
+GPL-2.0.
+
+Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
+Signed-off-by: fatalcoder524 <11532648+fatalcoder524@users.noreply.github.com>
+--- a/kernel/rcu/tree.c
++++ b/kernel/rcu/tree.c
+@@ -4468,7 +4468,8 @@
+ 
+ static inline void rcu_alloc_par_gp_wq(void)
+ {
+-	rcu_par_gp_wq = alloc_workqueue("rcu_par_gp", WQ_MEM_RECLAIM, 0);
++	rcu_par_gp_wq = alloc_workqueue("rcu_par_gp",
++					WQ_MEM_RECLAIM | WQ_UNBOUND, 0);
+ 	WARN_ON(!rcu_par_gp_wq);
+ }
+ #endif /* CONFIG_RCU_EXP_KTHREAD */
+@@ -4804,7 +4805,7 @@
+ 	}
+ 
+ 	/* Create workqueue for Tree SRCU and for expedited GPs. */
+-	rcu_gp_wq = alloc_workqueue("rcu_gp", WQ_MEM_RECLAIM, 0);
++	rcu_gp_wq = alloc_workqueue("rcu_gp", WQ_MEM_RECLAIM | WQ_UNBOUND, 0);
+ 	WARN_ON(!rcu_gp_wq);
+ 	rcu_alloc_par_gp_wq();
+ 

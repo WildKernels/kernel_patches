@@ -1,0 +1,67 @@
+kernfs: Avoid dynamic memory allocation for small write_iter() buffers (android14-6.1)
+
+Port of Sultan Alsawaf's misc optimization series from
+kerneltoast/android_kernel_google_tensynos to the
+android14-6.1 base:
+- 7798189 use a 64 B on-stack buffer for small write_iter() buffers
+
+Adaptations made during the port (not in Sultan's originals):
+- add an explicit #include <linux/sizes.h> for SZ_64;
+  file.c does not include it on these bases
+
+GPL-2.0.
+
+Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
+Signed-off-by: fatalcoder524 <11532648+fatalcoder524@users.noreply.github.com>
+--- a/fs/kernfs/file.c
++++ b/fs/kernfs/file.c
+@@ -10,6 +10,7 @@
+ #include <linux/fs.h>
+ #include <linux/seq_file.h>
+ #include <linux/slab.h>
++#include <linux/sizes.h>
+ #include <linux/poll.h>
+ #include <linux/pagemap.h>
+ #include <linux/sched/mm.h>
+@@ -291,6 +292,7 @@
+ 	struct kernfs_open_file *of = kernfs_of(iocb->ki_filp);
+ 	ssize_t len = iov_iter_count(iter);
+ 	const struct kernfs_ops *ops;
++	char buf_onstack[SZ_64] __aligned(sizeof(long));
+ 	char *buf;
+ 
+ 	if (of->atomic_write_len) {
+@@ -300,13 +302,17 @@
+ 		len = min_t(size_t, len, PAGE_SIZE);
+ 	}
+ 
+-	buf = of->prealloc_buf;
+-	if (buf)
+-		mutex_lock(&of->prealloc_mutex);
+-	else
+-		buf = kmalloc(len + 1, GFP_KERNEL);
+-	if (!buf)
+-		return -ENOMEM;
++	if (len < sizeof(buf_onstack)) {
++		buf = buf_onstack;
++	} else {
++		buf = of->prealloc_buf;
++		if (buf)
++			mutex_lock(&of->prealloc_mutex);
++		else
++			buf = kmalloc(len + 1, GFP_KERNEL);
++		if (!buf)
++			return -ENOMEM;
++	}
+ 
+ 	if (copy_from_iter(buf, len, iter) != len) {
+ 		len = -EFAULT;
+@@ -340,7 +346,7 @@
+ out_free:
+ 	if (buf == of->prealloc_buf)
+ 		mutex_unlock(&of->prealloc_mutex);
+-	else
++	else if (buf != buf_onstack)
+ 		kfree(buf);
+ 	return len;
+ }
