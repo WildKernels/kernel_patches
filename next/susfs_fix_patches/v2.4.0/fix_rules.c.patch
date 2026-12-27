@@ -1,8 +1,18 @@
 diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
-index 93b7e64d..af0c5f80 100644
 --- a/kernel/selinux/rules.c
 +++ b/kernel/selinux/rules.c
-@@ -542,15 +542,12 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
+@@ -90,10 +90,6 @@
+ 
+     db = &pol->policydb;
+ 
+-    pol->latest_granting = old_pol->latest_granting + 1;
+-    if (!ksu_set_original_types(db, backup_sepolicy ? &backup_sepolicy->policydb : NULL, pol->latest_granting))
+-        pr_warn("failed to save original type metadata, use backup lookups\n");
+-
+     ksu_type(db, KERNEL_SU_DOMAIN, "domain");
+     ksu_permissive(db, KERNEL_SU_DOMAIN);
+     ksu_typeattribute(db, KERNEL_SU_DOMAIN, "mlstrustedsubject");
+@@ -549,15 +545,12 @@
  
      // Return value ignored: the policy is published either way.
      ksu_policydb_fixup_len(db, "handle_sepolicy");
@@ -18,4 +28,27 @@ index 93b7e64d..af0c5f80 100644
 +    reset_avc_cache();
      ret = success_cmd_count;
      goto out_unlock;
+ 
+diff --git a/kernel/selinux/sepolicy.c b/kernel/selinux/sepolicy.c
+--- a/kernel/selinux/sepolicy.c
++++ b/kernel/selinux/sepolicy.c
+@@ -783,6 +783,9 @@
+         ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);
+     }
+ 
++#ifdef CONFIG_KSU_SUSFS
++    susfs_add_sus_type(type_name, type->value);
++#endif // #ifdef CONFIG_KSU_SUSFS
+     return true;
+ 
+ out_free:
+@@ -1107,9 +1110,6 @@
+             return false;
+     }
+ 
+-#ifdef CONFIG_KSU_SUSFS
+-    susfs_add_sus_type(type_name, type->value);
+-#endif // #ifdef CONFIG_KSU_SUSFS
+     return true;
+ }
  
