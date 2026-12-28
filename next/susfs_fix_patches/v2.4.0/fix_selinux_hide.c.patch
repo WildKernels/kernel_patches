@@ -98,7 +98,7 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
 -{
 -    // apply to all app uids
 -    if (likely(current_uid().val < 10000)) {
--        return orig_context_write(file, buf, size);
+-        return READ_ONCE(orig_context_write)(file, buf, size);
 -    }
 -    char *canon = NULL;
 -    u32 sid = SECSID_NULL, backup_sid = SECSID_NULL, len = 0;
@@ -162,7 +162,7 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
 -{
 -    // apply to all app uids
 -    if (likely(current_uid().val < 10000)) {
--        return orig_access_write(file, buf, size);
+-        return READ_ONCE(orig_access_write)(file, buf, size);
 -    }
 -    bool s_from_backup = false, t_from_backup = false;
 -    char *scon = NULL, *tcon = NULL;
@@ -234,7 +234,9 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
 -static inline u32 cred_sid(const struct cred *cred)
 -{
 -    const struct ksu_task_security_struct *tsec;
--
++DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);
++struct page *fake_status = NULL;
+ 
 -    tsec = selinux_cred(cred);
 -    return tsec->sid;
 -}
@@ -418,9 +420,7 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
 -    if (rc == -EINVAL) {
 -        struct audit_buffer *ab;
 -        size_t audit_size = value ? size : 0;
-+DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);
-+struct page *fake_status = NULL;
- 
+-
 -        if (!audit_log_n_untrustedstring_fn)
 -            goto call_orig;
 -
@@ -653,7 +653,7 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
  {
      mutex_lock(&selinux_state.status_lock);
      if (fake_status)
-@@ -700,181 +72,32 @@
+@@ -700,189 +72,32 @@
      mutex_unlock(&selinux_state.status_lock);
  }
  
@@ -662,7 +662,7 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
 -static int my_sel_open_handle_status(struct inode *inode, struct file *filp)
 +void ksu_selinux_hide_handle_second_stage()
  {
--    int ret = orig_sel_open_handle_status(inode, filp);
+-    int ret = READ_ONCE(orig_sel_open_handle_status)(inode, filp);
 -    if (ret)
 -        return ret;
 -
@@ -673,20 +673,32 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
 -            return 0;
 -        }
 -    }
+-
+-    if (static_branch_unlikely(&fake_status_initialize_key) && !fake_status) {
+-        initialize_fake_status();
+-    }
+-    return 0;
 +    initialize_fake_status();
 +    // https://github.com/torvalds/linux/blame/e8c2f9fdadee7cbc75134dc463c1e0d856d6e5c7/security/selinux/selinuxfs.c#L2014
 +    if (fake_status)
 +        static_key_disable(&fake_status_initialize_key.key);
 +    else
 +        pr_warn("selinux_hide: fake status need late initialization\n");
-+}
+ }
  
--    if (static_branch_unlikely(&fake_status_initialize_key) && !fake_status) {
--        initialize_fake_status();
--    }
--    return 0;
+-static int hook_selinux_write(write_op_fn *slot, write_op_fn *orig, write_op_fn fn)
 +void ksu_selinux_hide_handle_post_fs_data()
-+{
+ {
+-    if (*slot == fn)
+-        return 0;
+-
+-    bool saved_orig = !READ_ONCE(*orig);
+-    if (saved_orig)
+-        WRITE_ONCE(*orig, *slot);
+-    int ret = ksu_patch_text(slot, &fn, sizeof(fn), KSU_PATCH_TEXT_FLUSH_DCACHE);
+-    if (ret && saved_orig)
+-        WRITE_ONCE(*orig, NULL);
+-    return ret;
 +    static_key_disable(&fake_status_initialize_key.key);
 +    if (!fake_status)
 +        pr_err("selinux_hide: fake status is not initialized after post-fs-data!\n");
@@ -738,11 +750,9 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
 -
 -    context_write = &selinux_write_op[SEL_CONTEXT];
 -    pr_info("selinux_hide: context_write: 0x%lx [%pSb]\n", (unsigned long)*context_write, *context_write);
--    write_op_fn my = my_write_context;
--    orig_context_write = *context_write;
 -    // Keep backup once hooks may run, including failed enable attempts
 -    ksu_selinux_hide_keep_backup = true;
--    ret = ksu_patch_text(context_write, &my, sizeof(my), KSU_PATCH_TEXT_FLUSH_DCACHE);
+-    ret = hook_selinux_write(context_write, &orig_context_write, my_write_context);
 -    if (ret) {
 -        pr_err("selinux_hide: init: patch_text context_write err: %d\n", ret);
 -        goto unhook;
@@ -750,9 +760,7 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
 -
 -    access_write = &selinux_write_op[SEL_ACCESS];
 -    pr_info("selinux_hide: access_write: 0x%lx [%pSb]\n", (unsigned long)*access_write, *access_write);
--    my = my_write_access;
--    orig_access_write = *access_write;
--    ret = ksu_patch_text(access_write, &my, sizeof(my), KSU_PATCH_TEXT_FLUSH_DCACHE);
+-    ret = hook_selinux_write(access_write, &orig_access_write, my_write_access);
 -    if (ret) {
 -        pr_err("selinux_hide: init: patch_text access_write err: %d\n", ret);
 -        goto unhook;
@@ -805,17 +813,16 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
 -{
 -    int ret;
 -    ksu_lsm_unhook(&selinux_inode_setxattr_hook);
--    if (orig_context_write) {
+-    // Keep originals for callbacks already dispatched or left installed after a failed restore
+-    if (context_write && *context_write == my_write_context) {
 -        ret =
 -            ksu_patch_text(context_write, &orig_context_write, sizeof(orig_context_write), KSU_PATCH_TEXT_FLUSH_DCACHE);
--        orig_context_write = NULL;
 -        if (ret) {
 -            pr_err("selinux_hide: exit: patch_text context_write err: %d\n", ret);
 -        }
 -    }
--    if (orig_access_write) {
+-    if (access_write && *access_write == my_write_access) {
 -        ret = ksu_patch_text(access_write, &orig_access_write, sizeof(orig_access_write), KSU_PATCH_TEXT_FLUSH_DCACHE);
--        orig_access_write = NULL;
 -        if (ret) {
 -            pr_err("selinux_hide: exit: patch_text access_write err: %d\n", ret);
 -        }
@@ -830,10 +837,9 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
 -            pr_err("selinux_hide: exit: patch_text sel_read_sidtab_hash_stats err: %d\n", ret);
 -        }
 -    }
--    if (sel_open_handle_status_slot && orig_sel_open_handle_status) {
+-    if (sel_open_handle_status_slot && *sel_open_handle_status_slot == my_sel_open_handle_status) {
 -        ret = ksu_patch_text(sel_open_handle_status_slot, &orig_sel_open_handle_status,
 -                             sizeof(orig_sel_open_handle_status), KSU_PATCH_TEXT_FLUSH_DCACHE);
--        orig_sel_open_handle_status = NULL;
 -        if (ret) {
 -            pr_err("selinux_hide: exit: patch_text sel_open_handle_status err: %d\n", ret);
 -        }
@@ -848,7 +854,77 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
  }
  
  static int selinux_hide_feature_get(u64 *value)
-@@ -943,7 +166,7 @@
+@@ -923,68 +138,18 @@
+     .set_handler = selinux_hide_feature_set,
+ };
+ 
+-void ksu_selinux_hide_handle_second_stage()
+-{
+-    initialize_fake_status();
+-    // https://github.com/torvalds/linux/blame/e8c2f9fdadee7cbc75134dc463c1e0d856d6e5c7/security/selinux/selinuxfs.c#L2014
+-    if (fake_status) {
+-        static_key_disable(&fake_status_initialize_key.key);
+-    } else {
+-        pr_warn("selinux_hide: fake status need late initialization\n");
+-    }
+-}
+-
+-void ksu_selinux_hide_handle_post_fs_data()
+-{
+-    static_key_disable(&fake_status_initialize_key.key);
+-    if (!fake_status) {
+-        pr_err("selinux_hide: fake status is not initialized after post-fs-data!\n");
+-    }
+-}
+-
+-static void hook_selinux_status_open()
+-{
+-    if (sel_open_handle_status_slot && *sel_open_handle_status_slot == my_sel_open_handle_status)
+-        return;
+-    if (!sel_open_handle_status_slot) {
+-        struct file_operations *ops = find_kernel_symbol_exact("sel_handle_status_ops");
+-        if (!ops) {
+-            pr_err("selinux_hide: sel_handle_status_ops not found, fake status will not work\n");
+-            return;
+-        }
+-        sel_open_handle_status_slot = &ops->open;
+-    }
+-    sel_open_handle_status_fn new_fn = my_sel_open_handle_status;
+-    bool saved_orig = !READ_ONCE(orig_sel_open_handle_status);
+-    if (saved_orig)
+-        WRITE_ONCE(orig_sel_open_handle_status, *sel_open_handle_status_slot);
+-    int ret = ksu_patch_text(sel_open_handle_status_slot, &new_fn, sizeof(new_fn), KSU_PATCH_TEXT_FLUSH_DCACHE);
+-    if (ret) {
+-        pr_err("selinux_hide: init: patch_text sel_open_handle_status err: %d\n", ret);
+-        sel_open_handle_status_slot = NULL;
+-        if (saved_orig)
+-            WRITE_ONCE(orig_sel_open_handle_status, NULL);
+-    }
+-}
+-
+ void __init ksu_selinux_hide_init()
+ {
+     if (ksu_register_feature_handler(&selinux_hide_handler)) {
+         pr_err("Failed to register selinux_hide feature handler\n");
+     }
+-    if (ksu_late_loaded) {
+-        initialize_fake_status();
+-    } else {
+-        static_key_enable(&fake_status_initialize_key.key);
+-    }
+-    hook_selinux_status_open();
++    static_key_enable(&fake_status_initialize_key.key);
+ }
+ 
+ void __exit ksu_selinux_hide_exit()
+ {
+     mutex_lock(&selinux_hide_mutex);
+     if (ksu_selinux_hide_running) {
+-        ksu_selinux_hide_disable();
+         ksu_selinux_hide_running = false;
+     }
+     mutex_unlock(&selinux_hide_mutex);
+@@ -1001,7 +166,7 @@
      struct selinux_policy *backup = NULL;
  
      mutex_lock(&selinux_hide_mutex);
@@ -857,7 +933,7 @@ diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
          backup = backup_sepolicy;
          WRITE_ONCE(backup_sepolicy, NULL);
          ksu_set_original_types(NULL, &backup->policydb, 0);
-@@ -957,881 +180,4 @@
+@@ -1015,881 +180,4 @@
          kfree(backup->sidtab);
          ksu_destroy_sepolicy(backup);
      }
