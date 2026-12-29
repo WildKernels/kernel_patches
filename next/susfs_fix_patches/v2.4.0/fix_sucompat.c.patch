@@ -126,6 +126,7 @@ diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
 +        pr_info("hook_manager: escape to root for init executing ksud: %d\n", current->pid);
 +        pending_sucompat = ksu_sulog_capture_sucompat(filename->name, argv_user, GFP_KERNEL);
 +        ret = escape_to_root_for_init();
++        ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
 +        if (ret) {
 +            pr_err("escape_to_root_for_init() failed: %d\n", ret);
  			return ret;
@@ -143,7 +144,6 @@ diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
 +            pr_err("!argv_user_ptr || IS_ERR(argv_user_ptr)\n");
 +            return 0;
 +        }
-+        ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
 +        return 0;
 +	}
 +
@@ -307,6 +307,7 @@ diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
 -	}
 -	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
 +    ret = escape_with_root_profile();
++    ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
 +    if (ret) {
 +		pr_err("escape_with_root_profile() failed: %d\n", ret);
 +		return -EINVAL;
@@ -335,7 +336,6 @@ diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
 -		}
 -	}
 -	return ret;
-+	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
 +	return 0;
 +}
  
@@ -408,3 +408,25 @@ diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
  }
  
  // sucompat: permitted process can execute 'su' to gain root access.
+--- a/kernel/sulog/event.c
++++ b/kernel/sulog/event.c
+@@ -170,15 +170,13 @@
+     if (!filename)
+         return ksu_sulog_copy_empty_string(dst);
+ 
+-    ret = strncpy(dst, filename, dst_len);
++    ret = strscpy(dst, filename, dst_len);
++    if (ret == -E2BIG)
++        return dst_len;
++
+     if (ret <= 0)
+         return ksu_sulog_copy_empty_string(dst);
+ 
+-    if (ret >= dst_len) {
+-        dst[dst_len - 1] = '\0';
+-        return dst_len;
+-    }
+-
+     return ret + 1;
+ }
+ 

@@ -47,7 +47,7 @@ index 46ee79ce..f64937bb 100644
 -        }
 +    struct ksu_install_fd_tw *tw;
  
-+    tw = kzalloc(sizeof(*tw), GFP_ATOMIC);
++    tw = kzalloc(sizeof(*tw), GFP_KERNEL);
 +    if (!tw)
          return 0;
 -    }
