@@ -410,6 +410,15 @@ diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
  // sucompat: permitted process can execute 'su' to gain root access.
 --- a/kernel/sulog/event.c
 +++ b/kernel/sulog/event.c
+@@ -81,7 +81,7 @@
+     if (copy_to_user((void __user *)(uintptr_t)sbuf.uptime_ptr, &uptime, sizeof(uptime)))
+         return 1;
+ 
+-    local_buf = kmalloc(sizeof(compat_sulog_buf), GFP_ATOMIC);
++    local_buf = kmalloc(sizeof(compat_sulog_buf), GFP_KERNEL);
+     if (!local_buf)
+         return 1;
+ 
 @@ -170,15 +170,13 @@
      if (!filename)
          return ksu_sulog_copy_empty_string(dst);
