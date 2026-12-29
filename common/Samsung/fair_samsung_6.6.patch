@@ -167,6 +167,15 @@ index 5507d33..160633e 100644
  	sd = rcu_dereference(per_cpu(sd_asym_packing, cpu));
  	if (sd) {
  		/*
+@@ -12310,9 +12265,8 @@ static void _nohz_idle_balance(struct rq *this_rq, unsigned int flags)
+ 	unsigned long next_balance = now + 60*HZ;
+ 	bool has_blocked_load = false;
+ 	int update_next_balance = 0;
+-	int this_cpu = this_rq->cpu;
+ 	int balance_cpu;
+ 	struct rq *rq;
+
+ 	SCHED_WARN_ON((flags & NOHZ_KICK_MASK) == NOHZ_BALANCE_KICK);
 @@ -12321,11 +12276,7 @@ static void _nohz_idle_balance(struct rq *this_rq, unsigned int flags)
  	 */
  	smp_mb();
