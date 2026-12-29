@@ -121,6 +121,13 @@ index 748b5f0..0cae1a5 100644
  		if (update_sd_pick_busiest(env, sds, sg, sgs)) {
  			sds->busiest = sg;
  			sds->busiest_stat = *sgs;
+@@ -9775,7 +9762,6 @@ static inline bool
+ voluntary_active_balance(struct lb_env *env)
+ {
+-	struct sched_domain *sd = env->sd;
+
+ 	if (asym_active_balance(env))
+ 		return 1;
 @@ -9787,19 +9768,6 @@ voluntary_active_balance(struct lb_env *env)
  	if (asym_active_balance(env))
  		return 1;
