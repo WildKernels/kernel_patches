@@ -2467,7 +2467,7 @@ index a2c3505..e7251f8 100644
 -    goto out;
 -}
 diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
-index 6274c47..a4bdaec 100644
+index 6274c47..961df84 100644
 --- a/kernel/feature/sucompat.c
 +++ b/kernel/feature/sucompat.c
 @@ -1,6 +1,3 @@
@@ -2534,7 +2534,7 @@ index 6274c47..a4bdaec 100644
  	pr_info("su_compat: set to %d\n", enable);
  	return 0;
  }
-@@ -54,219 +67,194 @@ static const struct ksu_feature_handler su_compat_handler = {
+@@ -54,219 +67,193 @@ static const struct ksu_feature_handler su_compat_handler = {
  	.set_handler = su_compat_feature_set,
  };
  
@@ -2612,6 +2612,7 @@ index 6274c47..a4bdaec 100644
 +		pr_info("hook_manager: escape to root for init executing ksud: %d\n", current->pid);
 +		pending_sucompat = ksu_sulog_capture_sucompat(filename->name, argv_user, GFP_KERNEL);
 +		ret = escape_to_root_for_init();
++		ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
 +	if (ret) {
 +			pr_err("escape_to_root_for_init() failed: %d\n", ret);
  			return ret;
@@ -2622,7 +2623,6 @@ index 6274c47..a4bdaec 100644
 +			pr_err("!argv_user_ptr || IS_ERR(argv_user_ptr)\n");
 +            return 0;
 +		}
-+	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
 +        return 0;
  	}
  
@@ -2676,12 +2676,12 @@ index 6274c47..a4bdaec 100644
 +#else
 +		ret = ksu_adb_root_handle_execveat(filename->name, (void ***)&envp_user->ptr.native);
 +#endif
++
++	if (ret)
++		pr_err("adb root failed: %d\n", ret);
  
 -do_orig_stat:
 -	return ksu_syscall_table[orig_nr](regs);
-+	if (ret)
-+		pr_err("adb root failed: %d\n", ret);
-+
 +	return ret;
  }
  
@@ -2742,9 +2742,6 @@ index 6274c47..a4bdaec 100644
 -	}
 +	if (!ksu_handle_execveat_init(filename, (struct user_arg_ptr*)argv_user, (struct user_arg_ptr*)envp_user))
 +		return -EINVAL;
-+
-+	if (likely(!__ksu_is_allow_uid_for_current(current_uid().val)))
-+		return -EINVAL;
  
 -	old_cred = override_creds(ksu_cred);
 -	ksud_file = filp_open(KSUD_PATH, O_PATH, 0);
@@ -2753,6 +2750,9 @@ index 6274c47..a4bdaec 100644
 -		pr_err("open ksud err: %ld\n", PTR_ERR(ksud_file));
 -		put_unused_fd(tmp_fd);
 -		goto do_orig_execve;
++	if (likely(!__ksu_is_allow_uid_for_current(current_uid().val)))
++		return -EINVAL;
++
 +	if (likely(memcmp(filename->name, su_path, sizeof(su_path))))
 +		return -EINVAL;
 +
@@ -2782,16 +2782,7 @@ index 6274c47..a4bdaec 100644
  	ret = escape_with_root_profile();
 -	if (ret) {
 -		pr_err("escape_with_root_profile failed: %ld\n", ret);
-+
-+	pr_info("ksu_handle_execveat_sucompat: su->ksud!\n");
-+	memcpy((void *)filename->name, ksud_path, sizeof(ksud_path));
-+
-+	const char __user *argv_user_ptr = ksu_get_user_arg_ptr(*((struct user_arg_ptr*)argv_user), 0);
-+	if (!argv_user_ptr || IS_ERR(argv_user_ptr)) {
-+		pr_err("!argv_user_ptr || IS_ERR(argv_user_ptr)\n");
-+		return -EINVAL;
- 	}
-+
+-	}
  	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
  
 -	ret = ksu_syscall_table[__NR_execveat](regs);
@@ -2809,16 +2800,25 @@ index 6274c47..a4bdaec 100644
 -		if (su_fd < 0) {
 -			pr_warn("install su session fd failed: %d\n", su_fd);
 -		}
-+	if (ret) {
-+		pr_err("escape_with_root_profile() failed: %d\n", ret);
++	pr_info("ksu_handle_execveat_sucompat: su->ksud!\n");
++	memcpy((void *)filename->name, ksud_path, sizeof(ksud_path));
++
++	const char __user *argv_user_ptr = ksu_get_user_arg_ptr(*((struct user_arg_ptr*)argv_user), 0);
++	if (!argv_user_ptr || IS_ERR(argv_user_ptr)) {
++		pr_err("!argv_user_ptr || IS_ERR(argv_user_ptr)\n");
 +		return -EINVAL;
  	}
 -	return ret;
-+	return 0;
-+}
  
 -do_orig_execve:
 -	return ksu_syscall_table[orig_nr](regs);
++	if (ret) {
++		pr_err("escape_with_root_profile() failed: %d\n", ret);
++		return -EINVAL;
++	}
++	return 0;
++}
++
 +int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,
 +				 void *argv_user, void *envp_user,
 +				 int *flags, int *retval)
@@ -4313,7 +4313,7 @@ index b23e205..7f86ccb 100644
  
  out_free:
 diff --git a/kernel/sulog/event.c b/kernel/sulog/event.c
-index 17375e1..c9df12d 100644
+index 17375e1..284226e 100644
 --- a/kernel/sulog/event.c
 +++ b/kernel/sulog/event.c
 @@ -14,6 +14,7 @@
@@ -4343,6 +4343,15 @@ index 17375e1..c9df12d 100644
  static struct ksu_event_queue sulog_queue;
  
  // Compat bridge for ksu_toolkit (SULog)
+@@ -92,7 +81,7 @@ int ksu_sulog_handle_compat_dump(void __user *uptr)
+     if (copy_to_user((void __user *)(uintptr_t)sbuf.uptime_ptr, &uptime, sizeof(uptime)))
+         return 1;
+ 
+-    local_buf = kmalloc(sizeof(compat_sulog_buf), GFP_ATOMIC);
++    local_buf = kmalloc(sizeof(compat_sulog_buf), GFP_KERNEL);
+     if (!local_buf)
+         return 1;
+ 
 @@ -143,27 +132,6 @@ static struct user_arg_ptr ksu_sulog_user_argv(const char __user *const __user *
      return argv;
  }
@@ -4371,7 +4380,7 @@ index 17375e1..c9df12d 100644
  static void ksu_sulog_fill_task_info(struct ksu_sulog_event *event, __u16 event_type, int retval)
  {
      event->version = KSU_SULOG_EVENT_VERSION;
-@@ -192,6 +160,28 @@ static __u32 ksu_sulog_copy_empty_string(char *dst)
+@@ -192,6 +160,26 @@ static __u32 ksu_sulog_copy_empty_string(char *dst)
      return 1;
  }
  
@@ -4385,14 +4394,12 @@ index 17375e1..c9df12d 100644
 +    if (!filename)
 +        return ksu_sulog_copy_empty_string(dst);
 +
-+    ret = strncpy(dst, filename, dst_len);
++    ret = strscpy(dst, filename, dst_len);
++    if (ret == -E2BIG)
++        return dst_len;
++
 +    if (ret <= 0)
 +        return ksu_sulog_copy_empty_string(dst);
-+
-+    if (ret >= dst_len) {
-+        dst[dst_len - 1] = '\0';
-+        return dst_len;
-+    }
 +
 +    return ret + 1;
 +}
@@ -4400,7 +4407,7 @@ index 17375e1..c9df12d 100644
  static __u32 ksu_sulog_copy_filename(const char __user *filename_user, char *dst, __u32 dst_len)
  {
      long ret;
-@@ -214,9 +204,8 @@ static __u32 ksu_sulog_copy_filename(const char __user *filename_user, char *dst
+@@ -214,9 +202,8 @@ static __u32 ksu_sulog_copy_filename(const char __user *filename_user, char *dst
      return ret + 1;
  }
  
@@ -4411,7 +4418,7 @@ index 17375e1..c9df12d 100644
      char arg[KSU_SULOG_MAX_ARG_CHUNK];
      __u32 used = 0;
      int i;
-@@ -235,7 +224,7 @@ static __u32 ksu_sulog_flatten_argv(const char __user *const __user *argv_user,
+@@ -235,7 +222,7 @@ static __u32 ksu_sulog_flatten_argv(const char __user *const __user *argv_user,
          if (fatal_signal_pending(current))
              break;
  
@@ -4420,7 +4427,7 @@ index 17375e1..c9df12d 100644
          if (!arg_user)
              break;
          if (IS_ERR(arg_user))
-@@ -271,8 +260,8 @@ static __u32 ksu_sulog_flatten_argv(const char __user *const __user *argv_user,
+@@ -271,8 +258,8 @@ static __u32 ksu_sulog_flatten_argv(const char __user *const __user *argv_user,
      return used + 1;
  }
  
@@ -4431,7 +4438,7 @@ index 17375e1..c9df12d 100644
  {
      struct ksu_sulog_pending_event *pending = NULL;
      struct ksu_sulog_event *event;
-@@ -283,6 +272,7 @@ static struct ksu_sulog_pending_event *ksu_sulog_capture(__u16 event_type, const
+@@ -283,6 +270,7 @@ static struct ksu_sulog_pending_event *ksu_sulog_capture(__u16 event_type, const
      __u32 remaining;
      char *filename_buf;
      char *argv_buf;
@@ -4439,7 +4446,7 @@ index 17375e1..c9df12d 100644
      if (!ksu_sulog_is_enabled())
          return NULL;
  
-@@ -299,7 +289,7 @@ static struct ksu_sulog_pending_event *ksu_sulog_capture(__u16 event_type, const
+@@ -299,7 +287,7 @@ static struct ksu_sulog_pending_event *ksu_sulog_capture(__u16 event_type, const
  
      remaining = KSU_SULOG_MAX_PAYLOAD_LEN - sizeof(*event);
      filename_buf = (char *)payload + sizeof(*event);
@@ -4448,7 +4455,7 @@ index 17375e1..c9df12d 100644
      if (!filename_len)
          goto out_free_payload;
  
-@@ -364,16 +354,10 @@ static void ksu_sulog_free_pending(struct ksu_sulog_pending_event *pending)
+@@ -364,16 +352,10 @@ static void ksu_sulog_free_pending(struct ksu_sulog_pending_event *pending)
      kfree(pending);
  }
  
