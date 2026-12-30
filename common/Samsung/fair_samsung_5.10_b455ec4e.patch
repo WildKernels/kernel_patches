@@ -1,38 +1,8 @@
-sched/fair: Sultan placement and PELT optimizations (android12-5.10)
-
-Port of Sultan Alsawaf's sched/fair and PELT series from
-kerneltoast/android_kernel_google_tensynos to the
-android12-5.10 base:
-- 60d154f remove throughput optimization that keeps tasks
-  on big CPUs
-- bf7443e iterate in ascending CPU order when doing idle
-  load balance
-- 5dca47b don't needlessly migrate a lone task to a higher
-  capacity CPU
-- 9fdc36b set migration cost to zero (DSU cache sharing)
-- 95cae7f reduce PELT half-life from 32 ms to 16 ms
-
-Adaptations made during the port (not in Sultan's originals):
-- bf7443e is already upstream on older 5.10 bases (plain
-  ascending iteration); applied only where the wrap form
-  is present
-- 5dca47b adapted to voluntary_active_balance() on 5.10
-  and to h_nr_runnable naming on 6.12+
-- 95cae7f on 5.10: add a period-16 PELT table as the new
-  default (8/32 remain selectable at runtime)
-
-- variant for 5.10 stock shape b455ec4e (auto-selected by trial-apply)
-
-GPL-2.0.
-
-Signed-off-by: Sultan Alsawaf <sultan@kerneltoast.com>
-Signed-off-by: fatalcoder524 <11532648+fatalcoder524@users.noreply.github.com>
-
-diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 6a20913..6c0414a 100644
---- a/kernel/sched/fair.c
-+++ b/kernel/sched/fair.c
-@@ -92,7 +92,7 @@ unsigned int sysctl_sched_child_runs_first __read_mostly;
+Only in b: fair_5.10_b455ec4e.patch
+diff '--color=auto' -ru a/kernel/sched/fair.c b/kernel/sched/fair.c
+--- a/kernel/sched/fair.c	2026-12-30 00:33:13.990723162 -0700
++++ b/kernel/sched/fair.c	2026-12-30 00:34:33.002926414 -0700
+@@ -88,7 +88,7 @@
  unsigned int sysctl_sched_wakeup_granularity			= 1000000UL;
  static unsigned int normalized_sysctl_sched_wakeup_granularity	= 1000000UL;
  
@@ -41,7 +11,7 @@ index 6a20913..6c0414a 100644
  
  int sched_thermal_decay_shift;
  static int __init setup_sched_thermal_decay_shift(char *str)
-@@ -260,7 +260,6 @@ static u64 __calc_delta(u64 delta_exec, unsigned long weight, struct load_weight
+@@ -256,7 +256,6 @@
  	return mul_u64_u32_shr(delta_exec, fact, shift);
  }
  
@@ -49,7 +19,7 @@ index 6a20913..6c0414a 100644
  const struct sched_class fair_sched_class;
  
  /**************************************************************
-@@ -2796,7 +2795,6 @@ static void task_numa_work(struct callback_head *work)
+@@ -2792,7 +2791,6 @@
  	if (!pages)
  		return;
  
@@ -57,7 +27,7 @@ index 6a20913..6c0414a 100644
  	if (!mmap_read_trylock(mm))
  		return;
  	vma = find_vma(mm, start);
-@@ -4660,7 +4658,6 @@ void set_next_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
+@@ -4649,7 +4647,6 @@
  }
  EXPORT_SYMBOL_GPL(set_next_entity);
  
@@ -65,7 +35,7 @@ index 6a20913..6c0414a 100644
  static int
  wakeup_preempt_entity(struct sched_entity *curr, struct sched_entity *se);
  
-@@ -4788,7 +4785,6 @@ entity_tick(struct cfs_rq *cfs_rq, struct sched_entity *curr, int queued)
+@@ -4777,7 +4774,6 @@
  		check_preempt_tick(cfs_rq, curr);
  }
  
@@ -73,7 +43,7 @@ index 6a20913..6c0414a 100644
  /**************************************************
   * CFS bandwidth control machinery
   */
-@@ -5101,7 +5097,6 @@ void unthrottle_cfs_rq(struct cfs_rq *cfs_rq)
+@@ -5090,7 +5086,6 @@
  		cfs_rq->h_nr_running += task_delta;
  		cfs_rq->idle_h_nr_running += idle_task_delta;
  
@@ -81,7 +51,7 @@ index 6a20913..6c0414a 100644
  		/* end evaluation on encountering a throttled cfs_rq */
  		if (cfs_rq_throttled(cfs_rq))
  			goto unthrottle_throttle;
-@@ -8926,17 +8921,6 @@ static bool update_sd_pick_busiest(struct lb_env *env,
+@@ -8907,17 +8902,6 @@
  		break;
  	}
  
@@ -99,7 +69,7 @@ index 6a20913..6c0414a 100644
  	return true;
  }
  
-@@ -8970,7 +8954,6 @@ static inline enum fbq_type fbq_classify_rq(struct rq *rq)
+@@ -8951,7 +8935,6 @@
  }
  #endif /* CONFIG_NUMA_BALANCING */
  
@@ -107,7 +77,7 @@ index 6a20913..6c0414a 100644
  struct sg_lb_stats;
  
  /*
-@@ -9179,7 +9162,6 @@ find_idlest_group(struct sched_domain *sd, struct task_struct *p, int this_cpu)
+@@ -9160,7 +9143,6 @@
  
  	} while (group = group->next, group != sd->groups);
  
@@ -115,7 +85,7 @@ index 6a20913..6c0414a 100644
  	/* There is no idlest group to push tasks to */
  	if (!idlest)
  		return NULL;
-@@ -9312,7 +9294,6 @@ static inline void update_sd_lb_stats(struct lb_env *env, struct sd_lb_stats *sd
+@@ -9293,7 +9275,6 @@
  		if (local_group)
  			goto next_group;
  
@@ -123,7 +93,7 @@ index 6a20913..6c0414a 100644
  		if (update_sd_pick_busiest(env, sds, sg, sgs)) {
  			sds->busiest = sg;
  			sds->busiest_stat = *sgs;
-@@ -9329,7 +9310,6 @@ next_group:
+@@ -9310,7 +9291,6 @@
  	/* Tag domain that child domain prefers tasks go to siblings first */
  	sds->prefer_sibling = child && child->flags & SD_PREFER_SIBLING;
  
@@ -131,14 +101,12 @@ index 6a20913..6c0414a 100644
  	if (env->sd->flags & SD_NUMA)
  		env->fbq_type = fbq_classify_group(&sds->busiest_stat);
  
-@@ -9775,7 +9762,6 @@ static inline bool
+@@ -9819,24 +9799,10 @@
+ static inline bool
  voluntary_active_balance(struct lb_env *env)
  {
 -	struct sched_domain *sd = env->sd;
-
- 	if (asym_active_balance(env))
- 		return 1;
-@@ -9843,19 +9823,6 @@ voluntary_active_balance(struct lb_env *env)
+ 
  	if (asym_active_balance(env))
  		return 1;
  
@@ -158,7 +126,7 @@ index 6a20913..6c0414a 100644
  	if (env->migration_type == migrate_misfit)
  		return 1;
  
-@@ -10536,19 +10503,6 @@ static void nohz_balancer_kick(struct rq *rq)
+@@ -10517,19 +10483,6 @@
  
  	rcu_read_lock();
  
@@ -178,7 +146,7 @@ index 6a20913..6c0414a 100644
  	sd = rcu_dereference(per_cpu(sd_asym_packing, cpu));
  	if (sd) {
  		/*
-@@ -10783,11 +10737,7 @@ static bool _nohz_idle_balance(struct rq *this_rq, unsigned int flags,
+@@ -10764,11 +10717,7 @@
  	 */
  	smp_mb();
  
@@ -191,7 +159,7 @@ index 6a20913..6c0414a 100644
  		if (!idle_cpu(balance_cpu))
  			continue;
  
-@@ -11598,7 +11548,6 @@ void unregister_fair_sched_group(struct task_group *tg) { }
+@@ -11576,7 +11525,6 @@
  
  #endif /* CONFIG_FAIR_GROUP_SCHED */
  
@@ -199,10 +167,10 @@ index 6a20913..6c0414a 100644
  static unsigned int get_rr_interval_fair(struct rq *rq, struct task_struct *task)
  {
  	struct sched_entity *se = &task->se;
-diff --git a/kernel/sched/pelt.c b/kernel/sched/pelt.c
-index 15a237a..673ccab 100644
---- a/kernel/sched/pelt.c
-+++ b/kernel/sched/pelt.c
+Only in b/kernel/sched: fair.c.orig
+diff '--color=auto' -ru a/kernel/sched/pelt.c b/kernel/sched/pelt.c
+--- a/kernel/sched/pelt.c	2026-12-30 00:33:20.925727131 -0700
++++ b/kernel/sched/pelt.c	2026-12-30 00:34:06.081853600 -0700
 @@ -28,9 +28,9 @@
  #include "sched.h"
  #include "pelt.h"
@@ -216,7 +184,7 @@ index 15a237a..673ccab 100644
  
  int get_pelt_halflife(void)
  {
-@@ -50,6 +50,12 @@ static int __set_pelt_halflife(void *data)
+@@ -50,6 +50,12 @@
  		pelt_runnable_avg_yN_inv = pelt8_runnable_avg_yN_inv;
  		pr_info("PELT half life is set to %dms\n", num);
  		break;
@@ -229,11 +197,10 @@ index 15a237a..673ccab 100644
  	case PELT32_LOAD_AVG_PERIOD:
  		pelt_load_avg_period = PELT32_LOAD_AVG_PERIOD;
  		pelt_load_avg_max = PELT32_LOAD_AVG_MAX;
-diff --git a/kernel/sched/sched-pelt.h b/kernel/sched/sched-pelt.h
-index 92a6875..691370a 100644
---- a/kernel/sched/sched-pelt.h
-+++ b/kernel/sched/sched-pelt.h
-@@ -13,6 +13,15 @@ static const u32 pelt32_runnable_avg_yN_inv[] __maybe_unused = {
+diff '--color=auto' -ru a/kernel/sched/sched-pelt.h b/kernel/sched/sched-pelt.h
+--- a/kernel/sched/sched-pelt.h	2026-12-30 00:33:49.699322831 -0700
++++ b/kernel/sched/sched-pelt.h	2026-12-30 00:34:06.081927370 -0700
+@@ -13,6 +13,15 @@
  #define PELT32_LOAD_AVG_PERIOD 32
  #define PELT32_LOAD_AVG_MAX 47742
  
