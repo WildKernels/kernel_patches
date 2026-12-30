@@ -84,7 +84,7 @@ index 4982d19..b2bbce5 100644
  				   unsigned int next_freq)
  {
 -	if (sg_policy->need_freq_update)
--		sg_policy->need_freq_update = false);
+-		sg_policy->need_freq_update = false;
 -	else if (sg_policy->next_freq == next_freq)
 +	if (sg_policy->need_freq_update) {
 +		sg_policy->need_freq_update = false;
