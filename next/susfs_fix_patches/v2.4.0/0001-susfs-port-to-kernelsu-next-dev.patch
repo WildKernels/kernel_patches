@@ -1,5 +1,5 @@
 diff --git a/kernel/Kbuild b/kernel/Kbuild
-index 17febd0..7eb9f5f 100644
+index 17febd06..7eb9f5fd 100644
 --- a/kernel/Kbuild
 +++ b/kernel/Kbuild
 @@ -5,21 +5,7 @@ kernelsu-objs += feature/module_blacklist.o
@@ -50,7 +50,7 @@ index 17febd0..7eb9f5f 100644
 +
  # Keep a new line here!! Because someone may append config
 diff --git a/kernel/Kconfig b/kernel/Kconfig
-index 88e2281..76f903c 100644
+index 88e22811..76f903ce 100644
 --- a/kernel/Kconfig
 +++ b/kernel/Kconfig
 @@ -2,7 +2,6 @@ menu "KernelSU"
@@ -175,7 +175,7 @@ index 88e2281..76f903c 100644
  
  endmenu
 diff --git a/kernel/core/init.c b/kernel/core/init.c
-index 68e4c2d..e52951b 100644
+index 68e4c2da..e52951ba 100644
 --- a/kernel/core/init.c
 +++ b/kernel/core/init.c
 @@ -5,6 +5,8 @@
@@ -388,7 +388,7 @@ index 68e4c2d..e52951b 100644
  
  	put_cred(ksu_cred);
 diff --git a/kernel/feature/adb_root.c b/kernel/feature/adb_root.c
-index 5945bd1..3535ab2 100644
+index 5945bd16..3535ab20 100644
 --- a/kernel/feature/adb_root.c
 +++ b/kernel/feature/adb_root.c
 @@ -9,9 +9,12 @@
@@ -539,7 +539,7 @@ index 5945bd1..3535ab2 100644
      return 0;
  }
 diff --git a/kernel/feature/adb_root.h b/kernel/feature/adb_root.h
-index 154a466..ac113ea 100644
+index 154a466d..ac113ea5 100644
 --- a/kernel/feature/adb_root.h
 +++ b/kernel/feature/adb_root.h
 @@ -2,8 +2,7 @@
@@ -553,7 +553,7 @@ index 154a466..ac113ea 100644
  void ksu_adb_root_init(void);
  
 diff --git a/kernel/feature/kernel_umount.c b/kernel/feature/kernel_umount.c
-index 6934141..0eccb67 100644
+index 69341419..0eccb67d 100644
 --- a/kernel/feature/kernel_umount.c
 +++ b/kernel/feature/kernel_umount.c
 @@ -83,30 +83,6 @@ int ksu_handle_umount(uid_t old_uid, uid_t new_uid)
@@ -588,7 +588,7 @@ index 6934141..0eccb67 100644
  	pr_info("handle umount for uid: %d, pid: %d\n", new_uid, current->pid);
  
 diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
-index a2c3505..e7251f8 100644
+index a2c3505b..e7251f8e 100644
 --- a/kernel/feature/selinux_hide.c
 +++ b/kernel/feature/selinux_hide.c
 @@ -1,7 +1,4 @@
@@ -2467,7 +2467,7 @@ index a2c3505..e7251f8 100644
 -    goto out;
 -}
 diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
-index 6274c47..a4bdaec 100644
+index 6274c47d..b883231b 100644
 --- a/kernel/feature/sucompat.c
 +++ b/kernel/feature/sucompat.c
 @@ -1,6 +1,3 @@
@@ -2534,7 +2534,7 @@ index 6274c47..a4bdaec 100644
  	pr_info("su_compat: set to %d\n", enable);
  	return 0;
  }
-@@ -54,219 +67,194 @@ static const struct ksu_feature_handler su_compat_handler = {
+@@ -54,211 +67,177 @@ static const struct ksu_feature_handler su_compat_handler = {
  	.set_handler = su_compat_feature_set,
  };
  
@@ -2542,26 +2542,38 @@ index 6274c47..a4bdaec 100644
 +static char __user *sh_user_path(void)
  {
 -	static const char ksud_path[] = KSUD_PATH;
+-
+-	return userspace_stack_buffer(ksud_path, sizeof(ksud_path));
+-}
 +	static const char sh_path[] = "/system/bin/sh";
  
--	return userspace_stack_buffer(ksud_path, sizeof(ksud_path));
+-static char __user *empty_user_path(void)
+-{
+-	return userspace_stack_buffer("", sizeof(""));
 +	return userspace_stack_buffer(sh_path, sizeof(sh_path));
  }
  
--static char __user *empty_user_path(void)
+-static const char su_path[] = SU_PATH;
+-
+-static bool is_ksud_exists()
 +static char __user *ksud_user_path(void)
  {
--	return userspace_stack_buffer("", sizeof(""));
--}
+-	struct path path;
 +	static const char ksud_path[] = KSUD_PATH;
  
--static const char su_path[] = SU_PATH;
+-	if (kern_path(KSUD_PATH, 0, &path) < 0) {
+-		return false;
+-	}
+-	path_put(&path);
+-	return true;
 +	return userspace_stack_buffer(ksud_path, sizeof(ksud_path));
-+}
+ }
  
--static bool is_ksud_exists()
+-long ksu_handle_faccessat_sucompat(int orig_nr, struct pt_regs *regs)
 -{
--	struct path path;
+-	const char __user **filename_user, *orig_filename;
+-	long ret;
+-	const struct cred *old_cred;
 +/*
 + * return 0 -> No further checks should be required afterwards
 + * return non-zero -> Further checks should be continued afterwards
@@ -2569,29 +2581,14 @@ index 6274c47..a4bdaec 100644
 +int ksu_handle_execveat_init(struct filename *filename, struct user_arg_ptr *argv_user, struct user_arg_ptr *envp_user) {
 +	int ret;
  
--	if (kern_path(KSUD_PATH, 0, &path) < 0) {
--		return false;
--	}
--	path_put(&path);
--	return true;
--}
-+	if (current->pid == 1)
-+		return -EINVAL;
- 
--long ksu_handle_faccessat_sucompat(int orig_nr, struct pt_regs *regs)
--{
--	const char __user **filename_user, *orig_filename;
--	long ret;
--	const struct cred *old_cred;
-+	if (!is_init(current_cred()))
-+		return -EINVAL;
- 
 -	if (!ksu_is_allow_uid_for_current(current_uid().val)) {
 -		goto do_orig_facessat;
 -	}
-+	if (unlikely(!strcmp(filename->name, KSUD_PATH))) {
-+		const char __user *argv_user_ptr = ksu_get_user_arg_ptr(*argv_user, 0);
-+	struct ksu_sulog_pending_event *pending_sucompat = NULL;
++	if (current->pid == 1)
++		return -EINVAL;
++
++	if (!is_init(current_cred()))
++		return -EINVAL;
  
 -	filename_user = (const char __user **)&PT_REGS_PARM2(regs);
 -
@@ -2609,20 +2606,18 @@ index 6274c47..a4bdaec 100644
 -			ret = ksu_syscall_table[orig_nr](regs);
 -			revert_creds(old_cred);
 -			*filename_user = orig_filename;
++	if (unlikely(!strcmp(filename->name, KSUD_PATH))) {
++	struct ksu_sulog_pending_event *pending_sucompat = NULL;
 +		pr_info("hook_manager: escape to root for init executing ksud: %d\n", current->pid);
 +		pending_sucompat = ksu_sulog_capture_sucompat(filename->name, argv_user, GFP_KERNEL);
 +		ret = escape_to_root_for_init();
++	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
 +	if (ret) {
 +			pr_err("escape_to_root_for_init() failed: %d\n", ret);
  			return ret;
 -		} else {
 -			revert_creds(old_cred);
  		}
-+		if (!argv_user_ptr || IS_ERR(argv_user_ptr)) {
-+			pr_err("!argv_user_ptr || IS_ERR(argv_user_ptr)\n");
-+            return 0;
-+		}
-+	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
 +        return 0;
  	}
  
@@ -2638,7 +2633,10 @@ index 6274c47..a4bdaec 100644
 -
 -	if (!ksu_is_allow_uid_for_current(current_uid().val)) {
 -		goto do_orig_stat;
-+	if (likely(!strstr(filename->name, "/app_process") && !strstr(filename->name, "/adbd") && !strstr(filename->name, "/stub_zygote"))) {
++	if (likely(!strstr(filename->name, "/app_process") &&
++			   !strstr(filename->name, "/adbd") &&
++			   !strstr(filename->name, "/stub_zygote")))
++    {
 +		pr_info("susfs: mark no sucompat checks for pid: '%d', exec: '%s'\n", current->pid, filename->name);
 +		susfs_set_current_proc_no_su();
 +		// - marking proc umounted here is useless because only zygote spawned processes will umount
@@ -2742,9 +2740,6 @@ index 6274c47..a4bdaec 100644
 -	}
 +	if (!ksu_handle_execveat_init(filename, (struct user_arg_ptr*)argv_user, (struct user_arg_ptr*)envp_user))
 +		return -EINVAL;
-+
-+	if (likely(!__ksu_is_allow_uid_for_current(current_uid().val)))
-+		return -EINVAL;
  
 -	old_cred = override_creds(ksu_cred);
 -	ksud_file = filp_open(KSUD_PATH, O_PATH, 0);
@@ -2753,14 +2748,9 @@ index 6274c47..a4bdaec 100644
 -		pr_err("open ksud err: %ld\n", PTR_ERR(ksud_file));
 -		put_unused_fd(tmp_fd);
 -		goto do_orig_execve;
-+	if (likely(memcmp(filename->name, su_path, sizeof(su_path))))
+-	}
++	if (likely(!__ksu_is_allow_uid_for_current(current_uid().val)))
 +		return -EINVAL;
-+
-+	if (current_chrooted())
-+    {
-+		pr_err("ksu_handle_execveat_sucompat: su found but NOT allowed! Because current process is running in chrooted environment\n");
-+		return -EINVAL;
- 	}
  
 -	fd_install(tmp_fd, ksud_file);
 -
@@ -2777,21 +2767,20 @@ index 6274c47..a4bdaec 100644
 -	regs->__PT_PARM3_REG = (unsigned long)argv_user;
 -	regs->__PT_PARM2_REG = empty_user_path();
 -	PT_REGS_SYSCALL_PARM1(regs) = tmp_fd;
-+	pending_sucompat = ksu_sulog_capture_sucompat(filename->name, (struct user_arg_ptr*)argv_user, GFP_KERNEL);
++	if (likely(memcmp(filename->name, su_path, sizeof(su_path))))
++		return -EINVAL;
  
- 	ret = escape_with_root_profile();
+-	ret = escape_with_root_profile();
 -	if (ret) {
 -		pr_err("escape_with_root_profile failed: %ld\n", ret);
-+
-+	pr_info("ksu_handle_execveat_sucompat: su->ksud!\n");
-+	memcpy((void *)filename->name, ksud_path, sizeof(ksud_path));
-+
-+	const char __user *argv_user_ptr = ksu_get_user_arg_ptr(*((struct user_arg_ptr*)argv_user), 0);
-+	if (!argv_user_ptr || IS_ERR(argv_user_ptr)) {
-+		pr_err("!argv_user_ptr || IS_ERR(argv_user_ptr)\n");
++	if (current_chrooted())
++    {
++		pr_err("ksu_handle_execveat_sucompat: su found but NOT allowed! Because current process is running in chrooted environment\n");
 +		return -EINVAL;
  	}
 +
++	pending_sucompat = ksu_sulog_capture_sucompat(filename->name, (struct user_arg_ptr*)argv_user, GFP_KERNEL);
++	ret = escape_with_root_profile();
  	ksu_sulog_emit_pending(pending_sucompat, ret, GFP_KERNEL);
  
 -	ret = ksu_syscall_table[__NR_execveat](regs);
@@ -2809,47 +2798,51 @@ index 6274c47..a4bdaec 100644
 -		if (su_fd < 0) {
 -			pr_warn("install su session fd failed: %d\n", su_fd);
 -		}
++	pr_info("ksu_handle_execveat_sucompat: su->ksud!\n");
++	memcpy((void *)filename->name, ksud_path, sizeof(ksud_path));
++
 +	if (ret) {
 +		pr_err("escape_with_root_profile() failed: %d\n", ret);
 +		return -EINVAL;
  	}
 -	return ret;
-+	return 0;
-+}
  
 -do_orig_execve:
 -	return ksu_syscall_table[orig_nr](regs);
++	return 0;
+ }
+ 
+-long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
 +int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,
 +				 void *argv_user, void *envp_user,
 +				 int *flags, int *retval)
-+{
+ {
+-	return ksu_handle_execve_sucompat_common(filename_user, (const char __user *const __user *)PT_REGS_PARM2(regs),
+-						 PT_REGS_PARM3(regs), false, orig_nr, regs);
 +	if (*retval >= 0) {
 +		(void)ksu_install_su_fd();
 +	}
 +	return 0;
  }
  
--long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
+-long ksu_handle_execveat_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
 +extern struct static_key_true is_first_zygote;
 +
 +int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
 +			void *envp, int *flags)
  {
--	return ksu_handle_execve_sucompat_common(filename_user, (const char __user *const __user *)PT_REGS_PARM2(regs),
--						 PT_REGS_PARM3(regs), false, orig_nr, regs);
+-	return ksu_handle_execve_sucompat_common(filename_user, (const char __user *const __user *)PT_REGS_PARM3(regs),
+-						 PT_REGS_SYSCALL_PARM4(regs), true, orig_nr, regs);
 +	if (static_branch_unlikely(&is_first_zygote))
 +		(void)ksu_handle_execveat_ksud(fd, filename_ptr, argv, envp, flags);
 +
 +	return ksu_handle_execveat_sucompat(fd, filename_ptr, argv, envp,
 +						flags);
- }
- 
--long ksu_handle_execveat_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
++}
++
 +int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode,
 +			 int *__unused_flags)
- {
--	return ksu_handle_execve_sucompat_common(filename_user, (const char __user *const __user *)PT_REGS_PARM3(regs),
--						 PT_REGS_SYSCALL_PARM4(regs), true, orig_nr, regs);
++{
 +	if (unlikely(IS_ERR(*filename) || (*filename)->name == NULL))
 +        return 0;
 +
@@ -2886,17 +2879,17 @@ index 6274c47..a4bdaec 100644
  }
  
  // sucompat: permitted process can execute 'su' to gain root access.
- void __init ksu_sucompat_init()
- {
--	if (ksu_register_feature_handler(&su_compat_handler)) {
-+	if (ksu_register_feature_handler(&su_compat_handler))
+@@ -267,6 +246,8 @@ void __init ksu_sucompat_init()
+ 	if (ksu_register_feature_handler(&su_compat_handler)) {
  		pr_err("Failed to register su_compat feature handler\n");
--	}
+ 	}
++	if (ksu_register_feature_handler(&su_compat_handler))
++		pr_err("Failed to register su_compat feature handler\n");
  }
  
  void __exit ksu_sucompat_exit()
 diff --git a/kernel/feature/sucompat.h b/kernel/feature/sucompat.h
-index 5e2cfe1..f2f1f3f 100644
+index 5e2cfe11..f2f1f3f3 100644
 --- a/kernel/feature/sucompat.h
 +++ b/kernel/feature/sucompat.h
 @@ -3,15 +3,15 @@
@@ -2924,7 +2917,7 @@ index 5e2cfe1..f2f1f3f 100644
 +#endif
 \ No newline at end of file
 diff --git a/kernel/hook/setuid_hook.c b/kernel/hook/setuid_hook.c
-index 7a66052..7719719 100644
+index 7a660523..7719719a 100644
 --- a/kernel/hook/setuid_hook.c
 +++ b/kernel/hook/setuid_hook.c
 @@ -11,6 +11,8 @@
@@ -3095,7 +3088,7 @@ index 7a66052..7719719 100644
  {
      ksu_kernel_umount_init();
 diff --git a/kernel/hook/setuid_hook.h b/kernel/hook/setuid_hook.h
-index 3a3dfea..b848623 100644
+index 3a3dfea8..b8486238 100644
 --- a/kernel/hook/setuid_hook.h
 +++ b/kernel/hook/setuid_hook.h
 @@ -7,7 +7,4 @@
@@ -3107,7 +3100,7 @@ index 3a3dfea..b848623 100644
 -
  #endif
 diff --git a/kernel/include/ksu.h b/kernel/include/ksu.h
-index 32edab0..4af4acb 100644
+index 32edab0c..4af4acb9 100644
 --- a/kernel/include/ksu.h
 +++ b/kernel/include/ksu.h
 @@ -9,11 +9,7 @@
@@ -3123,7 +3116,7 @@ index 32edab0..4af4acb 100644
  extern bool ksu_no_custom_rc;
  
 diff --git a/kernel/manager/pkg_observer.c b/kernel/manager/pkg_observer.c
-index 560363d..b48ec38 100644
+index 560363d7..b48ec38f 100644
 --- a/kernel/manager/pkg_observer.c
 +++ b/kernel/manager/pkg_observer.c
 @@ -8,6 +8,7 @@
@@ -3243,7 +3236,7 @@ index 560363d..b48ec38 100644
  	pr_info("observer exit done\n");
  }
 diff --git a/kernel/policy/allowlist.c b/kernel/policy/allowlist.c
-index 7ffafbb..d243f24 100644
+index 7ffafbb2..d243f245 100644
 --- a/kernel/policy/allowlist.c
 +++ b/kernel/policy/allowlist.c
 @@ -352,10 +352,6 @@ bool __ksu_is_allow_uid_for_current(uid_t uid)
@@ -3258,7 +3251,7 @@ index 7ffafbb..d243f24 100644
      return !__ksu_is_allow_uid(uid);
  #else
 diff --git a/kernel/policy/app_profile.c b/kernel/policy/app_profile.c
-index 489475e..f69fe4a 100644
+index 489475e6..f69fe4a7 100644
 --- a/kernel/policy/app_profile.c
 +++ b/kernel/policy/app_profile.c
 @@ -1,6 +1,3 @@
@@ -3406,7 +3399,7 @@ index 489475e..f69fe4a 100644
 +    return 0;
  }
 diff --git a/kernel/policy/app_profile.h b/kernel/policy/app_profile.h
-index 0e223df..f63c84a 100644
+index 0e223df7..f63c84a8 100644
 --- a/kernel/policy/app_profile.h
 +++ b/kernel/policy/app_profile.h
 @@ -2,15 +2,12 @@
@@ -3427,7 +3420,7 @@ index 0e223df..f63c84a 100644
  
  #endif
 diff --git a/kernel/policy/feature.h b/kernel/policy/feature.h
-index d279827..ca64801 100644
+index d279827d..ca648017 100644
 --- a/kernel/policy/feature.h
 +++ b/kernel/policy/feature.h
 @@ -2,7 +2,7 @@
@@ -3440,7 +3433,7 @@ index d279827..ca64801 100644
  typedef int (*ksu_feature_get_t)(u64 *value);
  typedef int (*ksu_feature_set_t)(u64 value);
 diff --git a/kernel/preinit/preinit.c b/kernel/preinit/preinit.c
-index 5bf94f1..308a77a 100644
+index 5bf94f14..308a77a8 100644
 --- a/kernel/preinit/preinit.c
 +++ b/kernel/preinit/preinit.c
 @@ -12,7 +12,7 @@
@@ -3577,7 +3570,7 @@ index 5bf94f1..308a77a 100644
 +    return false;
  }
 diff --git a/kernel/preinit/preinit.h b/kernel/preinit/preinit.h
-index 34eb056..a51d2c9 100644
+index 34eb056b..a51d2c98 100644
 --- a/kernel/preinit/preinit.h
 +++ b/kernel/preinit/preinit.h
 @@ -21,6 +21,7 @@ bool ksu_preinit_enabled_param(void);
@@ -3606,7 +3599,7 @@ index 34eb056..a51d2c9 100644
  }
  #endif
 diff --git a/kernel/runtime/boot_event.c b/kernel/runtime/boot_event.c
-index 6e3c4de..d469c21 100644
+index 6e3c4de4..d469c213 100644
 --- a/kernel/runtime/boot_event.c
 +++ b/kernel/runtime/boot_event.c
 @@ -14,8 +14,7 @@
@@ -3638,7 +3631,7 @@ index 6e3c4de..d469c21 100644
 -    ksu_avc_spoof_late_init();
  }
 diff --git a/kernel/runtime/ksud.h b/kernel/runtime/ksud.h
-index 09384de..941e63b 100644
+index 09384def..941e63b1 100644
 --- a/kernel/runtime/ksud.h
 +++ b/kernel/runtime/ksud.h
 @@ -8,8 +8,41 @@
@@ -3687,7 +3680,7 @@ index 09384de..941e63b 100644
 +                             struct user_arg_ptr *envp, int *flags);
  #endif
 diff --git a/kernel/runtime/ksud_integration.c b/kernel/runtime/ksud_integration.c
-index 67cd908..be44d60 100644
+index 67cd9087..be44d607 100644
 --- a/kernel/runtime/ksud_integration.c
 +++ b/kernel/runtime/ksud_integration.c
 @@ -11,7 +11,6 @@
@@ -4093,7 +4086,7 @@ index 67cd908..be44d60 100644
          free_module_rc();
      }
 diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
-index cc90e32..f33754f 100644
+index cc90e321..f33754f1 100644
 --- a/kernel/selinux/rules.c
 +++ b/kernel/selinux/rules.c
 @@ -27,17 +27,17 @@ extern int avc_ss_reset(u32 seqno);
@@ -4161,7 +4154,7 @@ index cc90e32..f33754f 100644
      goto out_unlock;
  
 diff --git a/kernel/selinux/selinux.c b/kernel/selinux/selinux.c
-index 1a76dbd..2472150 100644
+index 1a76dbd7..24721501 100644
 --- a/kernel/selinux/selinux.c
 +++ b/kernel/selinux/selinux.c
 @@ -311,3 +311,93 @@ void escape_to_root_for_adb_root(void)
@@ -4259,7 +4252,7 @@ index 1a76dbd..2472150 100644
 +}
 +
 diff --git a/kernel/selinux/selinux.h b/kernel/selinux/selinux.h
-index 3aa6a3f..1815c74 100644
+index 3aa6a3f7..1815c740 100644
 --- a/kernel/selinux/selinux.h
 +++ b/kernel/selinux/selinux.h
 @@ -68,4 +68,12 @@ static inline int ksu_selinux_superblock_init(void)
@@ -4276,7 +4269,7 @@ index 3aa6a3f..1815c74 100644
 +bool susfs_is_current_init_domain(void);
  #endif
 diff --git a/kernel/selinux/sepolicy.c b/kernel/selinux/sepolicy.c
-index b23e205..7f86ccb 100644
+index b23e2056..7f86ccb7 100644
 --- a/kernel/selinux/sepolicy.c
 +++ b/kernel/selinux/sepolicy.c
 @@ -18,6 +18,11 @@
@@ -4313,7 +4306,7 @@ index b23e205..7f86ccb 100644
  
  out_free:
 diff --git a/kernel/sulog/event.c b/kernel/sulog/event.c
-index 17375e1..c9df12d 100644
+index 17375e1c..a464fd8a 100644
 --- a/kernel/sulog/event.c
 +++ b/kernel/sulog/event.c
 @@ -14,6 +14,7 @@
@@ -4385,7 +4378,7 @@ index 17375e1..c9df12d 100644
 +    if (!filename)
 +        return ksu_sulog_copy_empty_string(dst);
 +
-+    ret = strncpy(dst, filename, dst_len);
++    ret = strscpy(dst, filename, dst_len);
 +    if (ret <= 0)
 +        return ksu_sulog_copy_empty_string(dst);
 +
@@ -4469,7 +4462,7 @@ index 17375e1..c9df12d 100644
  
  void ksu_sulog_emit_pending(struct ksu_sulog_pending_event *pending, int retval, gfp_t gfp)
 diff --git a/kernel/sulog/event.h b/kernel/sulog/event.h
-index 866fb6a..b0cdcc4 100644
+index 866fb6ad..b0cdcc48 100644
 --- a/kernel/sulog/event.h
 +++ b/kernel/sulog/event.h
 @@ -5,6 +5,7 @@
@@ -4494,7 +4487,7 @@ index 866fb6a..b0cdcc4 100644
  int ksu_sulog_emit_grant_root(int retval, __u32 uid, __u32 euid, gfp_t gfp);
  
 diff --git a/kernel/supercall/dispatch.c b/kernel/supercall/dispatch.c
-index 9f0bb00..ef8a829 100644
+index 9f0bb005..ef8a829b 100644
 --- a/kernel/supercall/dispatch.c
 +++ b/kernel/supercall/dispatch.c
 @@ -8,6 +8,8 @@
@@ -4765,7 +4758,7 @@ index 9f0bb00..ef8a829 100644
  {
      struct ksu_nuke_ext4_sysfs_cmd cmd;
 diff --git a/kernel/supercall/supercall.c b/kernel/supercall/supercall.c
-index f0dd427..ac86187 100644
+index f0dd427b..ac86187c 100644
 --- a/kernel/supercall/supercall.c
 +++ b/kernel/supercall/supercall.c
 @@ -69,21 +69,21 @@ static int ksu_install_fd_with_permissions(unsigned int fd_flags, unsigned long
@@ -4969,7 +4962,7 @@ index f0dd427..ac86187 100644
      ksu_supercall_cleanup_state();
  }
 diff --git a/kernel/supercall/supercall.h b/kernel/supercall/supercall.h
-index 4728b17..7ec1f95 100644
+index 4728b17a..7ec1f95c 100644
 --- a/kernel/supercall/supercall.h
 +++ b/kernel/supercall/supercall.h
 @@ -26,4 +26,5 @@ bool ksu_is_su_session_fd(const struct file *filp);
