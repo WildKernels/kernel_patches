@@ -2467,7 +2467,7 @@ index a2c3505b..e7251f8e 100644
 -    goto out;
 -}
 diff --git a/kernel/feature/sucompat.c b/kernel/feature/sucompat.c
-index 6274c47d..b883231b 100644
+index 6274c47d..8ac3ff60 100644
 --- a/kernel/feature/sucompat.c
 +++ b/kernel/feature/sucompat.c
 @@ -1,6 +1,3 @@
@@ -2810,39 +2810,39 @@ index 6274c47d..b883231b 100644
 -do_orig_execve:
 -	return ksu_syscall_table[orig_nr](regs);
 +	return 0;
- }
- 
--long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
++}
++
 +int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,
 +				 void *argv_user, void *envp_user,
 +				 int *flags, int *retval)
- {
--	return ksu_handle_execve_sucompat_common(filename_user, (const char __user *const __user *)PT_REGS_PARM2(regs),
--						 PT_REGS_PARM3(regs), false, orig_nr, regs);
++{
 +	if (*retval >= 0) {
 +		(void)ksu_install_su_fd();
 +	}
 +	return 0;
  }
  
--long ksu_handle_execveat_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
+-long ksu_handle_execve_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
 +extern struct static_key_true is_first_zygote;
 +
 +int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,
 +			void *envp, int *flags)
  {
--	return ksu_handle_execve_sucompat_common(filename_user, (const char __user *const __user *)PT_REGS_PARM3(regs),
--						 PT_REGS_SYSCALL_PARM4(regs), true, orig_nr, regs);
+-	return ksu_handle_execve_sucompat_common(filename_user, (const char __user *const __user *)PT_REGS_PARM2(regs),
+-						 PT_REGS_PARM3(regs), false, orig_nr, regs);
 +	if (static_branch_unlikely(&is_first_zygote))
 +		(void)ksu_handle_execveat_ksud(fd, filename_ptr, argv, envp, flags);
 +
 +	return ksu_handle_execveat_sucompat(fd, filename_ptr, argv, envp,
 +						flags);
-+}
-+
+ }
+ 
+-long ksu_handle_execveat_sucompat(const char __user **filename_user, int orig_nr, struct pt_regs *regs)
 +int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode,
 +			 int *__unused_flags)
-+{
+ {
+-	return ksu_handle_execve_sucompat_common(filename_user, (const char __user *const __user *)PT_REGS_PARM3(regs),
+-						 PT_REGS_SYSCALL_PARM4(regs), true, orig_nr, regs);
 +	if (unlikely(IS_ERR(*filename) || (*filename)->name == NULL))
 +        return 0;
 +
@@ -2879,15 +2879,6 @@ index 6274c47d..b883231b 100644
  }
  
  // sucompat: permitted process can execute 'su' to gain root access.
-@@ -267,6 +246,8 @@ void __init ksu_sucompat_init()
- 	if (ksu_register_feature_handler(&su_compat_handler)) {
- 		pr_err("Failed to register su_compat feature handler\n");
- 	}
-+	if (ksu_register_feature_handler(&su_compat_handler))
-+		pr_err("Failed to register su_compat feature handler\n");
- }
- 
- void __exit ksu_sucompat_exit()
 diff --git a/kernel/feature/sucompat.h b/kernel/feature/sucompat.h
 index 5e2cfe11..f2f1f3f3 100644
 --- a/kernel/feature/sucompat.h
