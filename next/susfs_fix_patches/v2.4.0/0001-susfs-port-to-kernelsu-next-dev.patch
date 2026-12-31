@@ -4077,7 +4077,7 @@ index 67cd9087..be44d607 100644
          free_module_rc();
      }
 diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
-index cc90e321..f33754f1 100644
+index 5edb7b4a..6e131006 100644
 --- a/kernel/selinux/rules.c
 +++ b/kernel/selinux/rules.c
 @@ -27,17 +27,17 @@ extern int avc_ss_reset(u32 seqno);
@@ -4105,18 +4105,14 @@ index cc90e321..f33754f1 100644
  #endif
      selinux_xfrm_notify_policyload();
  }
-@@ -90,10 +90,6 @@ void apply_kernelsu_rules()
- 
-     db = &pol->policydb;
+@@ -170,14 +170,13 @@ void apply_kernelsu_rules()
+         goto out_unlock;
+     }
  
 -    pol->latest_granting = old_pol->latest_granting + 1;
 -    if (!ksu_set_original_types(db, backup_sepolicy ? &backup_sepolicy->policydb : NULL, pol->latest_granting))
 -        pr_warn("failed to save original type metadata, use backup lookups\n");
--
-     ksu_type(db, KERNEL_SU_DOMAIN, "domain");
-     ksu_permissive(db, KERNEL_SU_DOMAIN);
-     ksu_typeattribute(db, KERNEL_SU_DOMAIN, "mlstrustedsubject");
-@@ -175,7 +171,9 @@ void apply_kernelsu_rules()
+     rcu_assign_pointer(selinux_state.policy, pol);
      synchronize_rcu();
      ksu_destroy_sepolicy(old_pol);
  
@@ -4127,10 +4123,10 @@ index cc90e321..f33754f1 100644
  out_unlock:
      mutex_unlock(&selinux_state.policy_mutex);
  }
-@@ -547,15 +545,12 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
- 
-     // Return value ignored: the policy is published either way.
-     ksu_policydb_fixup_len(db, "handle_sepolicy");
+@@ -550,15 +549,12 @@ int handle_sepolicy(void __user *user_data, u64 data_len)
+     ret = ksu_update_sepolicy_len(db, &old_pol->policydb);
+     if (ret)
+         goto out_drop_new_policy;
 -    pol->latest_granting = old_pol->latest_granting + 1;
 -    if (!ksu_advance_original_types(db, &old_pol->policydb, old_pol->latest_granting, pol->latest_granting))
 -        pr_warn("failed to carry original type metadata, use backup lookups\n");
@@ -4260,10 +4256,10 @@ index 3aa6a3f7..1815c740 100644
 +bool susfs_is_current_init_domain(void);
  #endif
 diff --git a/kernel/selinux/sepolicy.c b/kernel/selinux/sepolicy.c
-index b23e2056..7f86ccb7 100644
+index 0985262e..84e7ec85 100644
 --- a/kernel/selinux/sepolicy.c
 +++ b/kernel/selinux/sepolicy.c
-@@ -18,6 +18,11 @@
+@@ -17,6 +17,11 @@
  #include "klog.h" // IWYU pragma: keep
  #include "ss/symtab.h"
  
@@ -4275,7 +4271,7 @@ index b23e2056..7f86ccb7 100644
  #define KSU_SUPPORT_ADD_TYPE
  
  //////////////////////////////////////////////////////
-@@ -333,6 +338,10 @@ static bool add_rule_raw(struct policydb *db, struct type_datum *src, struct typ
+@@ -309,6 +314,10 @@ static bool add_rule_raw(struct policydb *db, struct type_datum *src, struct typ
                  return false;
          }
  
@@ -4286,7 +4282,7 @@ index b23e2056..7f86ccb7 100644
          if (invert) {
              if (perm)
                  node->datum.u.data &= ~(1U << (perm->value - 1));
-@@ -774,6 +783,9 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
+@@ -750,6 +759,9 @@ static bool add_type(struct policydb *db, const char *type_name, bool attr)
          ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);
      }
  
