@@ -22,10 +22,21 @@ index 1bb5b20..c579e91 100644
  
  source "drivers/acpi/Kconfig"
 diff --git a/kernel/module.c b/kernel/module.c
-index bcadcef..982f858 100644
+index bcadcef..b22ca95 100644
 --- a/kernel/module.c
 +++ b/kernel/module.c
-@@ -71,6 +71,114 @@
+@@ -37,6 +37,10 @@
+ #include <linux/notifier.h>
+ #include <linux/sched.h>
+ #include <linux/device.h>
++#include <linux/platform_device.h>
++#include <linux/i2c.h>
++#include <linux/spi/spi.h>
++#include <linux/pci.h>
+ #include <linux/string.h>
+ #include <linux/mutex.h>
+ #include <linux/rculist.h>
+@@ -71,6 +75,114 @@
  #define ARCH_SHF_SMALL 0
  #endif
  
@@ -140,7 +151,7 @@ index bcadcef..982f858 100644
  /*
   * Modules' sections will be aligned on page boundaries
   * to ensure complete separation of code and data, but
-@@ -3584,6 +3692,32 @@ int __weak module_frob_arch_sections(Elf_Ehdr *hdr,
+@@ -3584,6 +3696,32 @@ int __weak module_frob_arch_sections(Elf_Ehdr *hdr,
  
  /* module_blacklist is a comma-separated list of module names */
  static char *module_blacklist;
@@ -173,11 +184,107 @@ index bcadcef..982f858 100644
  static bool blacklisted(const char *module_name)
  {
  	const char *p;
-@@ -3601,6 +3735,240 @@ static bool blacklisted(const char *module_name)
+@@ -3601,6 +3739,354 @@ static bool blacklisted(const char *module_name)
  	}
  	return false;
  }
 +
++/*
++ * A swept module must not leave a bus driver registered: the driver
++ * struct lives in module memory, and the next bus walk over it (e.g.
++ * platform_shutdown() during reboot) dereferences freed memory.
++ * Some vendor modules register a driver from an initcall instead of
++ * module_init (so mod->init is NULL and there is no exit to undo it),
++ * and others simply forget to unregister in exit. Guard both cases:
++ * a no-exit module that owns a driver is never unloaded, and after
++ * exit() any driver the module still owns is unregistered here,
++ * before free_module() releases the memory.
++ */
++struct debloat_drv_ctx {
++	struct module *mod;
++	struct device_driver *found;
++};
++
++static int debloat_drv_match(struct device_driver *drv, void *data)
++{
++	struct debloat_drv_ctx *ctx = data;
++
++	if (drv->owner == ctx->mod) {
++		ctx->found = drv;
++		return 1;
++	}
++	return 0;
++}
++
++static struct device_driver *debloat_find_owned_driver(struct module *mod,
++							   struct bus_type *bus)
++{
++	struct debloat_drv_ctx ctx = { .mod = mod, .found = NULL };
++
++	bus_for_each_drv(bus, NULL, &ctx, debloat_drv_match);
++	return ctx.found;
++}
++
++static bool debloat_owns_driver(struct module *mod)
++{
++	if (debloat_find_owned_driver(mod, &platform_bus_type))
++		return true;
++#ifdef CONFIG_I2C
++	if (debloat_find_owned_driver(mod, &i2c_bus_type))
++		return true;
++#endif
++#ifdef CONFIG_SPI
++	if (debloat_find_owned_driver(mod, &spi_bus_type))
++		return true;
++#endif
++#ifdef CONFIG_PCI
++	if (debloat_find_owned_driver(mod, &pci_bus_type))
++		return true;
++#endif
++	return false;
++}
++
++/* Unregister every bus driver the module still owns (post-exit sweep). */
++static void debloat_unregister_owned_drivers(struct module *mod)
++{
++	struct device_driver *drv;
++	int guard;
++
++	for (guard = 0; guard < 64; guard++) {
++		if ((drv = debloat_find_owned_driver(mod, &platform_bus_type))) {
++			pr_warn("Debloat: unregistering leftover platform driver %s of %s\n",
++				drv->name, mod->name);
++			platform_driver_unregister(container_of(drv,
++				struct platform_driver, driver));
++			continue;
++		}
++#ifdef CONFIG_I2C
++		if ((drv = debloat_find_owned_driver(mod, &i2c_bus_type))) {
++			pr_warn("Debloat: unregistering leftover i2c driver %s of %s\n",
++				drv->name, mod->name);
++			i2c_del_driver(container_of(drv, struct i2c_driver, driver));
++			continue;
++		}
++#endif
++#ifdef CONFIG_SPI
++		if ((drv = debloat_find_owned_driver(mod, &spi_bus_type))) {
++			pr_warn("Debloat: unregistering leftover spi driver %s of %s\n",
++				drv->name, mod->name);
++			spi_unregister_driver(container_of(drv, struct spi_driver, driver));
++			continue;
++		}
++#endif
++#ifdef CONFIG_PCI
++		if ((drv = debloat_find_owned_driver(mod, &pci_bus_type))) {
++			pr_warn("Debloat: unregistering leftover pci driver %s of %s\n",
++				drv->name, mod->name);
++			pci_unregister_driver(container_of(drv, struct pci_driver, driver));
++			continue;
++		}
++#endif
++		break;
++	}
++}
 +/* Unload a module by name; kernel-internal equivalent of delete_module().
 + * Returns 0 when unloaded, 1 when permanently kept (or never loaded),
 + * negative errno when transiently kept and worth retrying later.
@@ -211,6 +318,18 @@ index bcadcef..982f858 100644
 +		return 1; /* permanently kept: drop tracking */
 +	}
 +
++	/*
++	 * No module exit, but a driver registered from an initcall
++	 * (mod->init is NULL): unloading would free the driver struct
++	 * while it is still linked on the bus. Keep such modules loaded.
++	 */
++	if (!mod->exit && debloat_owns_driver(mod)) {
++		mutex_unlock(&module_mutex);
++		pr_warn("Debloat: keeping blacklisted module %s (no exit function, owns a registered driver)\n",
++			name);
++		return 1; /* permanently kept: drop tracking */
++	}
++
 +	ret = try_stop_module(mod, 0, &forced);
 +	if (ret != 0)
 +		goto out;
@@ -219,6 +338,12 @@ index bcadcef..982f858 100644
 +
 +	if (mod->exit)
 +		mod->exit();
++
++	/*
++	 * exit() should have unregistered the module's bus drivers.
++	 * Catch modules that forgot, while their code is still loaded.
++	 */
++	debloat_unregister_owned_drivers(mod);
 +	blocking_notifier_call_chain(&module_notify_list,
 +					 MODULE_STATE_GOING, mod);
 +	klp_module_going(mod);
@@ -414,7 +539,7 @@ index bcadcef..982f858 100644
  core_param(module_blacklist, module_blacklist, charp, 0400);
  
  static struct module *layout_and_allocate(struct load_info *info, int flags)
-@@ -4067,9 +4435,22 @@ static int load_module(struct load_info *info, const char __user *uargs,
+@@ -4067,9 +4553,22 @@ static int load_module(struct load_info *info, const char __user *uargs,
  	 * if it's blacklisted.
  	 */
  	if (blacklisted(info->name)) {
