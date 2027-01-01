@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 #
 # wild-boot-tweaks: write the Wild governor / I/O scheduler choices from
-# init.rc, once, the same way vendor rc does it. Idempotent: safe to
-# re-run, and the schedutil and adios halves may be applied separately.
+# init.rc, once, after boot has settled. Idempotent: safe to re-run, and
+# the schedutil and adios halves may be applied separately.
 #
 #   apply.sh <KernelSU|KernelSU-Next root, or ksud_integration.c> <mode>...
 #
@@ -17,38 +17,64 @@
 # ------------
 # KernelSU/KSUN append KERNEL_SU_RC (kernel/runtime/ksud_integration.c)
 # to init.rc through a read() proxy, so init parses this block as its
-# own. The block is a plain write-once action, mirroring QCOM's
-# init.qti.kernel.rc ("write /sys/block/sda/queue/scheduler bfq"):
+# own. Each mode adds one service and starts it at boot_completed,
+# mirroring the usbadb-gate KERNEL_SU_RC service (seclabel
+# u:r:ksu:s0, user root, oneshot + disabled):
+#
+#     service qti_perf_tune /system/bin/sh -c "<script>"
+#         seclabel u:r:ksu:s0
+#         user root
+#         oneshot
+#         disabled
+#         stdio_to_kmsg
 #
 #     on property:sys.boot_completed=1
-#         write /sys/block/sda/queue/scheduler adios
-#         ... (sdb-sdh, mmcblk0, mmcblk1)
-#         write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor schedutil
-#         ... (policy1-policy7)
+#         start qti_perf_tune
 #
-# boot_completed, not "on boot": the vendor BFQ writes happen in the
-# vendor "on boot" action, which init runs long before boot_completed,
-# so our adios writes are the last ones regardless of action parse
-# order. (This is also why MQ_IOSCHED_DEFAULT_ADIOS alone never
-# survived boot on QCOM; the scheduler patch itself stays.)
+# The script waits for sys.boot_completed=1, sleeps 15s, then writes
+# its choice to every matching sysfs file:
 #
-# Deliberately nothing else: no service, no retry loop, no setprop, no
-# injected comments or marker strings. Properties are globally
-# readable (getprop) and any marker text would end up as a string in
-# the kernel image - both are trivially detectable, and neither is
-# needed for a one-time write.
+#     for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+#         [ -w $$f ] && echo schedutil > $$f
+#     done
 #
-# Policies are enumerated policy0-policy7 (every cluster's first CPU on
-# an 8-core SoC lies in that range). Policies that do not exist on a
-# given SoC make that write fail; init logs it and carries on, which is
-# harmless. Same for sda-sdh/mmcblk1 on devices without those devices.
+# (Adios: /sys/block/sd*/queue/scheduler and
+# /sys/block/mmcblk*/queue/scheduler, same shape.)
+#
+# Why the delay: a plain "write" at boot_completed was not enough.
+# On-device (OP16, build @d3811b6) the one-shot writes lost to a
+# post-boot_completed writer - governor stayed "uag", scheduler
+# stayed "[bfq]" - while manual writes minutes later stuck, so the
+# overwriter is a boot-time one-shot, not a continuous enforcer.
+# Both QTI boot scripts (init.qti.kernel.sh,
+# init.kernel.post_boot.sh) were cleared; the writer's identity no
+# longer matters if we write after it. 15s past boot_completed is
+# past every known boot-time writer (vendor "on boot" actions,
+# kernel-boot/post-boot services, parsed-flag hooks).
+#
+# Script encoding: init expands $... in rc lines, so shell dollars
+# are written $$ above; the script contains no double quote and no
+# backslash, which init's tokenizer and the C literal would need
+# escaped twice (same rule as usbadb-gate's reader).
+#
+# Tradeoff vs the old write-once action: the service name and script
+# are strings in the kernel image, i.e. detectable. Accepted:
+# correctness on device wins, and the mechanism matches the
+# usbadb-gate service already shipped the same way. The service
+# names are stock-style qti_* strings (see SERVICES) chosen to not
+# collide with vendor service definitions. No setprop marker is
+# set (usbadb-gate sets one; nothing here needs it).
+#
+# Policies/devices are matched by glob with a -w guard, so policies
+# or block devices that do not exist on a given SoC are skipped
+# silently by the shell - no init "Unable to write" noise.
 #
 # Semantics vs the old kernel patch: cpufreq_force_schedutil redirected
 # EVERY governor store to schedutil forever (except performance/
-# powersave). This writes schedutil once at boot_completed, undoing
-# vendor boot scripts that picked a vendor governor (uag/walt/...).
-# Governor changes made after boot - PowerHAL power modes, apps, the
-# user - are no longer fought.
+# powersave). This writes schedutil once, 15s after boot_completed,
+# undoing vendor boot-time governor picks (uag/walt/...). Governor
+# changes made after that - PowerHAL power modes, apps, the user -
+# are no longer fought.
 #
 # Exit codes: 0 ok (already-applied counts as ok), 1 usage error,
 #             2 KSU tree / target file not found, 3 rc anchor not found.
@@ -94,31 +120,40 @@ import sys
 path = sys.argv[1]
 mode_arg = ",".join(sys.argv[2:])  # separate args and/or comma form
 
-# The write lines, mirroring init.qti.kernel.rc. No quotes, no
-# backslashes, no shell - init executes these itself in its own domain.
-WRITE_LINES = {
-    "schedutil": [
-        "    write /sys/devices/system/cpu/cpufreq/policy%d/scaling_governor schedutil" % i
-        for i in range(8)
-    ],
+# The shell scripts, in rc encoding: init expands $... when parsing
+# rc lines, so every shell dollar is $$ here. No double quotes and
+# no backslashes inside either script (see header). Each script
+# waits for boot completion, sleeps 15s so boot-time writers have
+# run, then writes to every matching sysfs file that is writable.
+SCRIPTS = {
+    "schedutil": (
+        "while [ $$(getprop sys.boot_completed) != 1 ]; do sleep 2; done; "
+        "sleep 15; "
+        "for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do "
+        "[ -w $$f ] && echo schedutil > $$f; done"
+    ),
     "adios": (
-        ["    write /sys/block/sd%s/queue/scheduler adios" % c for c in "abcdefgh"]
-        + [
-            "    write /sys/class/block/mmcblk0/queue/scheduler adios",
-            "    write /sys/class/block/mmcblk1/queue/scheduler adios",
-        ]
+        "while [ $$(getprop sys.boot_completed) != 1 ]; do sleep 2; done; "
+        "sleep 15; "
+        "for f in /sys/block/sd*/queue/scheduler "
+        "/sys/block/mmcblk*/queue/scheduler; do "
+        "[ -w $$f ] && echo adios > $$f; done"
     ),
 }
 
-# Idempotency signature: the first write line of each block. No extra
-# marker comment/string is injected into the tree (see header).
-SIGNATURES = {
-    "schedutil": "write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor schedutil",
-    "adios": "write /sys/block/sda/queue/scheduler adios",
+# Service names: stock-ROM-style (qti_*) but exact strings chosen to
+# not collide with vendor services - init ignores a later duplicate
+# service definition, so a clash would silently drop ours.
+SERVICES = {
+    "schedutil": "qti_perf_tune",
+    "adios": "qti_io_tune",
 }
 
+# Idempotency signature: the service definition line of each block.
+SIGNATURES = {name: "service %s " % svc for name, svc in SERVICES.items()}
+
 modes = [m.strip() for m in mode_arg.split(",") if m.strip()]
-unknown = [m for m in modes if m not in WRITE_LINES]
+unknown = [m for m in modes if m not in SCRIPTS]
 if not modes or unknown:
     print(f"apply.sh: mode must be schedutil and/or adios (got {mode_arg!r})",
           file=sys.stderr)
@@ -132,7 +167,19 @@ def c_literal(rc_line):
 
 
 def rc_block(name):
-    lines = ["", "on property:sys.boot_completed=1"] + WRITE_LINES[name] + [""]
+    lines = [
+        "",
+        'service %s /system/bin/sh -c "%s"' % (SERVICES[name], SCRIPTS[name]),
+        "    seclabel u:r:ksu:s0",
+        "    user root",
+        "    oneshot",
+        "    disabled",
+        "    stdio_to_kmsg",
+        "",
+        "on property:sys.boot_completed=1",
+        "    start %s" % SERVICES[name],
+        "",
+    ]
     return [c_literal(line) for line in lines]
 
 
@@ -164,7 +211,7 @@ for name in ("schedutil", "adios"):
     if name not in modes:
         continue
     if SIGNATURES[name] in src:
-        print(f"apply.sh: wild_{name} writes already injected into {path} (skipping)")
+        print(f"apply.sh: service {SERVICES[name]} already injected into {path} (skipping)")
         continue
     close = closing_index(lines)
     if close is None:
@@ -173,7 +220,7 @@ for name in ("schedutil", "adios"):
         sys.exit(3)
     lines[close:close] = rc_block(name)
     src = "\n".join(lines)
-    print(f"apply.sh: injected wild_{name} writes into {path}")
+    print(f"apply.sh: injected service {SERVICES[name]} into {path}")
 
 open(path, "w").write("\n".join(lines))
 PYEOF
