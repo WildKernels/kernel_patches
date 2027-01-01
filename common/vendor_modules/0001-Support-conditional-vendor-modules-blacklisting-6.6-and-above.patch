@@ -22,7 +22,7 @@ index 5090569..3f9eed6 100644
  
  source "drivers/acpi/Kconfig"
 diff --git a/kernel/module/main.c b/kernel/module/main.c
-index e5a7f66..2ebe59e 100644
+index e5a7f66..b3716a5 100644
 --- a/kernel/module/main.c
 +++ b/kernel/module/main.c
 @@ -35,6 +35,10 @@
@@ -185,7 +185,7 @@ index e5a7f66..2ebe59e 100644
  static bool blacklisted(const char *module_name)
  {
  	const char *p;
-@@ -2819,6 +2958,354 @@ static bool blacklisted(const char *module_name)
+@@ -2819,6 +2958,359 @@ static bool blacklisted(const char *module_name)
  	}
  	return false;
  }
@@ -222,7 +222,12 @@ index e5a7f66..2ebe59e 100644
 +{
 +	struct debloat_drv_ctx ctx = { .mod = mod, .found = NULL };
 +
-+	bus_for_each_drv(bus, NULL, &ctx, debloat_drv_match);
++	/*
++	 * bus_for_each_drv() takes a non-const bus on <=6.1 and a const
++	 * bus on 6.12+ (bus types were constified); it does not modify
++	 * the bus_type, so cast to satisfy both.
++	 */
++	bus_for_each_drv((struct bus_type *)bus, NULL, &ctx, debloat_drv_match);
 +	return ctx.found;
 +}
 +
@@ -540,7 +545,7 @@ index e5a7f66..2ebe59e 100644
  core_param(module_blacklist, module_blacklist, charp, 0400);
  
  static struct module *layout_and_allocate(struct load_info *info, int flags)
-@@ -3282,8 +3769,21 @@ static int early_mod_check(struct load_info *info, int flags)
+@@ -3282,8 +3774,21 @@ static int early_mod_check(struct load_info *info, int flags)
  	 * if it's blacklisted.
  	 */
  	if (blacklisted(info->name)) {
