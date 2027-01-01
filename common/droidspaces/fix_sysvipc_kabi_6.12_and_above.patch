@@ -6,15 +6,15 @@ index da3984c..9fd9d38 100644
  	int				normal_prio;
  	unsigned int			rt_priority;
  
-+#ifdef CONFIG_SYSVIPC
++#if defined(CONFIG_SYSVIPC) && !defined(__BINDGEN__)
 +	union {
 +		char __kabi_ignored_0;
 +		struct sysv_sem			sysvsem;
-+	}__attribute__((packed));
++	};
 +	union {
 +		char __kabi_ignored_1;
 +		struct sysv_shm			sysvshm;
-+	}__attribute__((packed));
++	};
 +#endif
 +
  	struct sched_entity		se;
