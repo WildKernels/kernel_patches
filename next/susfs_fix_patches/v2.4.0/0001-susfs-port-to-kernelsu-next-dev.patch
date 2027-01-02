@@ -50,7 +50,7 @@ index 17febd06..7eb9f5fd 100644
 +
  # Keep a new line here!! Because someone may append config
 diff --git a/kernel/Kconfig b/kernel/Kconfig
-index 88e22811..76f903ce 100644
+index 88e22811..f5d0dafa 100644
 --- a/kernel/Kconfig
 +++ b/kernel/Kconfig
 @@ -2,7 +2,6 @@ menu "KernelSU"
@@ -61,7 +61,7 @@ index 88e22811..76f903ce 100644
  	default y
  	help
  	  Enable kernel-level root privileges on Android System.
-@@ -35,12 +34,106 @@ config KSU_DISABLE_POLICY
+@@ -35,12 +34,110 @@ config KSU_DISABLE_POLICY
  	  Escalation will always use the default full root profile, and
  	  non-root handling will follow the global umount policy only.
  
@@ -84,10 +84,14 @@ index 88e22811..76f903ce 100644
 +	default y
 +	help
 +	  - Allow hiding the user-defined path and all its sub-paths from various system calls.
++	  - By using sus_path_uid_filter via ksu_susfs tool, users can define which uid can see the sus paths,
++	    all root allowed apps can see the sus paths by default.
 +	  - Use "add_sus_path_loop" instead of "add_sus_path" if the user-defined path is frequently modified.
 +	  - Use with cautious as it may cause performance loss and will be vulnerable to side channel attacks,
-+	  	just disable this feature if it doesn't work for you or you don't need it at all.
-+	  - Effective only on zygote/zygote_next spawned user app process that is marked with TIF_PROC_UMOUNTED.
++	    just disable this feature if it doesn't work for you or you don't need it at all.
++	  - Effective when both of the following conditions are met:
++	    1. Target process with (uid % 100000) >= 10000.
++	    2. Target process uid is NOT scoped with sus_path_uid_filter.
 +
 +config KSU_SUSFS_SUS_MOUNT
 +	bool "Enable to hide suspicious mounts"
@@ -95,7 +99,7 @@ index 88e22811..76f903ce 100644
 +	default y
 +	help
 +	  - Automatically assign fake mnt_id and fake mnt_group_id for mounts mounted by ksu process until
-+	    /sdcard is  decrypted, this is to evade from mnt_id/mnt_group_id gap detections.
++	    /sdcard is decrypted, this is to evade from mnt_id/mnt_group_id gap detections.
 +	  - Allow hiding all sus mounts from /proc/self/[mounts|mountinfo|mountstat] for non-su processes.
 +	  - Effective only on zygote/zygote_next spawned user app process that is marked with TIF_PROC_UMOUNTED.
 +
@@ -588,7 +592,7 @@ index 69341419..0eccb67d 100644
  	pr_info("handle umount for uid: %d, pid: %d\n", new_uid, current->pid);
  
 diff --git a/kernel/feature/selinux_hide.c b/kernel/feature/selinux_hide.c
-index a2c3505b..e7251f8e 100644
+index 72cdcb4f..e7251f8e 100644
 --- a/kernel/feature/selinux_hide.c
 +++ b/kernel/feature/selinux_hide.c
 @@ -1,7 +1,4 @@
@@ -599,7 +603,7 @@ index a2c3505b..e7251f8e 100644
  #include "selinux/sepolicy.h"
  #include "selinux/selinux.h"
  #include "ss/policydb.h"
-@@ -21,655 +18,27 @@
+@@ -21,686 +18,27 @@
  #include <linux/mutex.h>
  #include <linux/security.h>
  #include <linux/xattr.h>
@@ -822,7 +826,9 @@ index a2c3505b..e7251f8e 100644
 -
 -        security_compute_av_user_with_policy(backup_sepolicy, ssid, true, tsid, true, tclass, &avd);
 -    }
--
++DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);
++struct page *fake_status = NULL;
+ 
 -    // stock reads 1; a loader load_policy may have bumped the backup before we load
 -    avd.seqno = 1;
 -    length = scnprintf(buf, SIMPLE_TRANSACTION_LIMIT, "%x %x %x %x %u %x", avd.allowed, 0xffffffff, avd.auditallow,
@@ -842,9 +848,7 @@ index a2c3505b..e7251f8e 100644
 -static inline u32 cred_sid(const struct cred *cred)
 -{
 -    const struct ksu_task_security_struct *tsec;
-+DEFINE_STATIC_KEY_FALSE(fake_status_initialize_key);
-+struct page *fake_status = NULL;
- 
+-
 -    tsec = selinux_cred(cred);
 -    return tsec->sid;
 -}
@@ -964,6 +968,10 @@ index a2c3505b..e7251f8e 100644
 -}
 -
 -static int (*inode_doinit_with_dentry_fn)(struct inode *inode, struct dentry *dentry);
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+-static int (*cap_inode_setxattr_fn)(struct dentry *dentry, const char *name, const void *value, size_t size,
+-                                    int flags) = NULL;
+-#endif
 -static struct ksu_lsm_hook selinux_inode_setxattr_hook;
 -typedef typeof(((union security_list_options *)0)->inode_setxattr) inode_setxattr_fn;
 -
@@ -977,20 +985,43 @@ index a2c3505b..e7251f8e 100644
 -static int __nocfi my_inode_setxattr(struct dentry *dentry, const char *name, const void *value, size_t size, int flags)
 -#endif
 -{
--    struct inode *inode = d_backing_inode(dentry);
+-    struct inode *inode;
 -    struct inode_security_struct *isec;
 -    struct superblock_security_struct *sbsec;
 -    struct common_audit_data ad;
--    u32 sid = current_sid(), newsid, backup_sid;
+-    u32 sid, newsid, backup_sid;
 -    int rc, backup_rc;
 -
--    if (likely(current_uid().val < 10000) || strcmp(name, XATTR_NAME_SELINUX))
+-    if (likely(current_uid().val < 10000))
 -        goto call_orig;
+-
+-    // Mirror native selinux_inode_setxattr() for non-SELinux xattrs
+-    if (strcmp(name, XATTR_NAME_SELINUX)) {
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+-        if (unlikely(!cap_inode_setxattr_fn))
+-            goto call_orig;
+-        rc = cap_inode_setxattr_fn(dentry, name, value, size, flags);
+-        if (rc)
+-            return rc;
+-#endif
+-        inode = d_backing_inode(dentry);
+-        isec = ksu_selinux_inode(inode);
+-        if (unlikely(IS_ERR_OR_NULL(isec)))
+-            return isec ? PTR_ERR(isec) : -EINVAL;
+-        // Match __inode_security_revalidate: keep old label if reload fails
+-        if (READ_ONCE(isec->initialized) != LABEL_INITIALIZED)
+-            inode_doinit_with_dentry_fn(inode, dentry);
+-
+-        ad.type = LSM_AUDIT_DATA_DENTRY;
+-        ad.u.dentry = dentry;
+-        return ksu_avc_has_perm_compat(current_sid(), isec->sid, isec->sclass, FILE__SETATTR, &ad);
+-    }
 -
 -    // Keep native force parsing for callers with CAP_MAC_ADMIN
 -    if (!cap_capable_fn || !cap_capable_fn(current_cred(), &init_user_ns, CAP_MAC_ADMIN, CAP_OPT_NOAUDIT))
 -        goto call_orig;
 -
+-    inode = d_backing_inode(dentry);
 -    sbsec = ksu_selinux_superblock(inode->i_sb);
 -    if (!(sbsec->flags & SBLABEL_MNT))
 -        return -EOPNOTSUPP;
@@ -1011,6 +1042,7 @@ index a2c3505b..e7251f8e 100644
 -    if (READ_ONCE(isec->initialized) != LABEL_INITIALIZED)
 -        inode_doinit_with_dentry_fn(inode, dentry);
 -
+-    sid = current_sid();
 -    ad.type = LSM_AUDIT_DATA_DENTRY;
 -    ad.u.dentry = dentry;
 -    rc = ksu_avc_has_perm_compat(sid, isec->sid, isec->sclass, FILE__RELABELFROM, &ad);
@@ -1077,6 +1109,9 @@ index a2c3505b..e7251f8e 100644
 -        return ret;
 -
 -    inode_doinit_with_dentry_fn = ksu_resolve_symbol_for_functable_hook("inode_doinit_with_dentry");
+-#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
+-    cap_inode_setxattr_fn = (void *)find_kernel_symbol_exact("cap_inode_setxattr");
+-#endif
 -    // Set original before publishing callback to other CPUs
 -    selinux_inode_setxattr_hook.original = ksu_resolve_symbol_for_functable_hook("selinux_inode_setxattr");
 -    if (!inode_doinit_with_dentry_fn || !selinux_inode_setxattr_hook.original)
@@ -1261,7 +1296,7 @@ index a2c3505b..e7251f8e 100644
  {
      mutex_lock(&selinux_state.status_lock);
      if (fake_status)
-@@ -680,7 +49,7 @@ static void initialize_fake_status()
+@@ -711,7 +49,7 @@ static void initialize_fake_status()
      }
  
      struct selinux_kernel_status *status = page_address(selinux_state.status_page);
@@ -1270,7 +1305,7 @@ index a2c3505b..e7251f8e 100644
          pr_warn("initialize_fake_status: skip not enforcing\n");
          goto out;
      }
-@@ -693,22 +62,6 @@ static void initialize_fake_status()
+@@ -724,22 +62,6 @@ static void initialize_fake_status()
  
      struct selinux_kernel_status *new_status = page_address(new_page);
      memcpy(new_status, status, sizeof(*status));
@@ -1293,7 +1328,7 @@ index a2c3505b..e7251f8e 100644
  
      fake_status = new_page;
      pr_info("initialize_fake_status initialized: sequence=%d, policyload=%d, enforcing=%d\n", new_status->sequence,
-@@ -718,189 +71,32 @@ out:
+@@ -749,189 +71,32 @@ out:
      mutex_unlock(&selinux_state.status_lock);
  }
  
@@ -1494,7 +1529,7 @@ index a2c3505b..e7251f8e 100644
  }
  
  static int selinux_hide_feature_get(u64 *value)
-@@ -925,10 +121,11 @@ static int selinux_hide_feature_set(u64 value)
+@@ -956,10 +121,11 @@ static int selinux_hide_feature_set(u64 value)
          }
      } else {
          if (ksu_selinux_hide_running) {
@@ -1507,7 +1542,7 @@ index a2c3505b..e7251f8e 100644
      mutex_unlock(&selinux_hide_mutex);
      return ret;
  }
-@@ -940,68 +137,18 @@ static const struct ksu_feature_handler selinux_hide_handler = {
+@@ -971,68 +137,18 @@ static const struct ksu_feature_handler selinux_hide_handler = {
      .set_handler = selinux_hide_feature_set,
  };
  
@@ -1576,7 +1611,7 @@ index a2c3505b..e7251f8e 100644
          ksu_selinux_hide_running = false;
      }
      mutex_unlock(&selinux_hide_mutex);
-@@ -1018,7 +165,7 @@ void ksu_selinux_hide_drop_backup_if_unused()
+@@ -1049,7 +165,7 @@ void ksu_selinux_hide_drop_backup_if_unused()
      struct selinux_policy *backup = NULL;
  
      mutex_lock(&selinux_hide_mutex);
@@ -1585,7 +1620,7 @@ index a2c3505b..e7251f8e 100644
          backup = backup_sepolicy;
          WRITE_ONCE(backup_sepolicy, NULL);
          ksu_set_original_types(NULL, &backup->policydb, 0);
-@@ -1033,880 +180,3 @@ void ksu_selinux_hide_drop_backup_if_unused()
+@@ -1064,880 +180,3 @@ void ksu_selinux_hide_drop_backup_if_unused()
          ksu_destroy_sepolicy(backup);
      }
  }
