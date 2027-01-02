@@ -31,8 +31,8 @@
 #     on property:sys.boot_completed=1
 #         start qti_perf_tune
 #
-# The script waits for sys.boot_completed=1, sleeps 15s, then writes
-# its choice to every matching sysfs file:
+# The script waits for sys.boot_completed=1, then writes its choice
+# to every matching sysfs file, re-asserting at +15/+30/+60/+120s:
 #
 #     for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
 #         [ -w $$f ] && echo schedutil > $$f
@@ -48,9 +48,13 @@
 # overwriter is a boot-time one-shot, not a continuous enforcer.
 # Both QTI boot scripts (init.qti.kernel.sh,
 # init.kernel.post_boot.sh) were cleared; the writer's identity no
-# longer matters if we write after it. 15s past boot_completed is
-# past every known boot-time writer (vendor "on boot" actions,
-# kernel-boot/post-boot services, parsed-flag hooks).
+# longer matters if we write after it. A single +15s write was past
+# every writer on OP11/OP16 but NOT on OP13 (SM8750): there the
+# service ran (init.svc.qti_perf_tune=stopped), schedutil is
+# available, no SELinux denial, and a manual write minutes after
+# boot sticks - i.e. that tree's writer fires after +15s. Hence
+# re-asserts at +15/+30/+60/+120s: still bounded (changes after
+# ~2 min are not fought), but past late boot-time writers.
 #
 # Script encoding: init expands $... in rc lines, so shell dollars
 # are written $$ above; the script contains no double quote and no
@@ -71,7 +75,8 @@
 #
 # Semantics vs the old kernel patch: cpufreq_force_schedutil redirected
 # EVERY governor store to schedutil forever (except performance/
-# powersave). This writes schedutil once, 15s after boot_completed,
+# powersave). This writes schedutil at +15/+30/+60/+120s after
+# boot_completed (bounded re-assert window, see above),
 # undoing vendor boot-time governor picks (uag/walt/...). Governor
 # changes made after that - PowerHAL power modes, apps, the user -
 # are no longer fought.
@@ -123,22 +128,27 @@ mode_arg = ",".join(sys.argv[2:])  # separate args and/or comma form
 # The shell scripts, in rc encoding: init expands $... when parsing
 # rc lines, so every shell dollar is $$ here. No double quotes and
 # no backslashes inside either script (see header). Each script
-# waits for boot completion, sleeps 15s so boot-time writers have
-# run, then writes to every matching sysfs file that is writable.
+# waits for boot completion, then writes to every matching sysfs
+# file that is writable, re-asserting at +15/+30/+60/+120s so
+# boot-time writers (whenever they fire in that window) lose.
+def _script(globs, value):
+    loop = "for f in %s; do [ -w $$f ] && echo %s > $$f; done" % (globs, value)
+    waits = "while [ $$(getprop sys.boot_completed) != 1 ]; do sleep 2; done; "
+    # Re-assert at +15/+30/+60/+120s after boot_completed (bounded):
+    # a single +15s write loses to late boot writers on some trees
+    # (OP13 governor writer fires after +15s; see header).
+    return (waits + "sleep 15; " + loop + "; sleep 15; " + loop
+            + "; sleep 30; " + loop + "; sleep 60; " + loop)
+
+
 SCRIPTS = {
-    "schedutil": (
-        "while [ $$(getprop sys.boot_completed) != 1 ]; do sleep 2; done; "
-        "sleep 15; "
-        "for f in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do "
-        "[ -w $$f ] && echo schedutil > $$f; done"
-    ),
-    "adios": (
-        "while [ $$(getprop sys.boot_completed) != 1 ]; do sleep 2; done; "
-        "sleep 15; "
-        "for f in /sys/block/sd*/queue/scheduler "
-        "/sys/block/mmcblk*/queue/scheduler; do "
-        "[ -w $$f ] && echo adios > $$f; done"
-    ),
+    "schedutil": _script(
+        "/sys/devices/system/cpu/cpufreq/policy*/scaling_governor",
+        "schedutil"),
+    "adios": _script(
+        "/sys/block/sd*/queue/scheduler "
+        "/sys/block/mmcblk*/queue/scheduler",
+        "adios"),
 }
 
 # Service names: stock-ROM-style (qti_*) but exact strings chosen to
